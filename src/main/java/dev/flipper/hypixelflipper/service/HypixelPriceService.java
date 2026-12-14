@@ -353,7 +353,8 @@ public class HypixelPriceService {
                 .map(c -> new PriceStats(
                         c.consensusBasePrice(),
                         c.consensusBasePrice(),
-                        (int) Math.max(1, Math.round(c.estimatedDailyVolume() * 3.0))
+                        (int) Math.max(1, Math.round(c.estimatedDailyVolume() * 3.0)),
+                        "KI-Konsens (" + c.sourcesCount() + " Quellen)"
                 ));
     }
 
