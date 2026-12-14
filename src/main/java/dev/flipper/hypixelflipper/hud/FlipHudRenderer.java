@@ -55,7 +55,7 @@ public class FlipHudRenderer {
 
         int x = Math.max(2, config.hudX);
         int y = Math.max(2, config.hudY);
-        int boxWidth = 198;
+        int boxWidth = 216;
         int lineHeight = 11;
 
         double profit = chatListener.getSessionProfit();
@@ -87,13 +87,15 @@ public class FlipHudRenderer {
                         .withStyle(GRAY));
         graphics.text(mc.font, profitLine, x + 5, y + 4 + lineHeight, 0xFFFFFFFF, true);
 
-        Component cacheLine = Component.literal("Aktiv: " + active + " | Markt-Cache: " + priceService.getCachedItemCount())
+        Component cacheLine = Component.literal("Aktiv: " + active
+                        + " | Items: " + priceService.getCachedItemCount()
+                        + " | KI-Sales: " + priceService.getLearnedEndedSalesCount())
                 .withStyle(GRAY);
         graphics.text(mc.font, cacheLine, x + 5, y + 4 + (lineHeight * 2), 0xFFFFFFFF, true);
 
         if (currentFlipOpt.isPresent()) {
             ActiveFlip flip = currentFlipOpt.get();
-            String shortName = truncate(flip.itemName, 22);
+            String shortName = truncate(flip.itemName, 24);
             Component activeLine = Component.literal("▶ " + shortName + " ").withStyle(WHITE)
                     .append(Component.literal("(" + HypixelChatListener.formatCoins(flip.buyPrice) + ")").withStyle(YELLOW));
             graphics.text(mc.font, activeLine, x + 5, y + 4 + (lineHeight * 3), 0xFFFFFFFF, true);
