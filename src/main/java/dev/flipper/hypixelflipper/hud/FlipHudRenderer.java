@@ -49,7 +49,7 @@ public class FlipHudRenderer {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.options.hideGui) {
+        if (mc.player == null) {
             return;
         }
 
@@ -110,7 +110,7 @@ public class FlipHudRenderer {
             TooltipFlag flag,
             List<Component> tooltipLines
     ) {
-        if (!config.showItemTooltips || stack.isEmpty()) {
+        if (stack == null || stack.isEmpty()) {
             return;
         }
         String rawName = stack.getHoverName().getString();
