@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.flipper.hypixelflipper.chat.FlipCommandHandler;
 import dev.flipper.hypixelflipper.chat.HypixelChatListener;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
+import dev.flipper.hypixelflipper.gui.FlipperGuiScreen;
 import dev.flipper.hypixelflipper.hud.FlipHudRenderer;
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
@@ -22,6 +23,8 @@ import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public class HypixelFlipperClient implements ClientModInitializer {
     public static final String MOD_ID = "hypixelflipper";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
@@ -39,7 +42,8 @@ public class HypixelFlipperClient implements ClientModInitializer {
         HypixelPriceService priceService = new HypixelPriceService(config);
         HypixelChatListener chatListener = new HypixelChatListener(config, priceService);
         FlipHudRenderer hudRenderer = new FlipHudRenderer(config, chatListener, priceService);
-        AuctionFlipScanner flipScanner = new AuctionFlipScanner(config);
+        AuctionFlipScanner flipScanner = new AuctionFlipScanner(config, priceService);
+        AtomicBoolean pendingOpenGui = new AtomicBoolean(false);
 
         priceService.forceRefreshAsync();
 
@@ -47,6 +51,13 @@ public class HypixelFlipperClient implements ClientModInitializer {
                 "key.hypixelflipper.toggle_hud",
                 InputConstants.Type.KEYSYM,
                 InputConstants.KEY_H,
+                KEY_CATEGORY
+        ));
+
+        KeyMapping openGuiKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.hypixelflipper.open_gui",
+                InputConstants.Type.KEYSYM,
+                InputConstants.KEY_G,
                 KEY_CATEGORY
         ));
 
@@ -60,6 +71,19 @@ public class HypixelFlipperClient implements ClientModInitializer {
                                         .withStyle(config.hudEnabled ? GREEN : GRAY))
                 );
             }
+
+            while (openGuiKey.consumeClick()) {
+                if (client.gui.screen() instanceof FlipperGuiScreen) {
+                    client.gui.setScreen(null);
+                } else {
+                    client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener));
+                }
+            }
+
+            if (pendingOpenGui.compareAndSet(true, false)) {
+                client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener));
+            }
+
             flipScanner.onClientTick();
         });
 
@@ -70,7 +94,14 @@ public class HypixelFlipperClient implements ClientModInitializer {
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                FlipCommandHandler.register(dispatcher, config, chatListener, priceService, flipScanner)
+                FlipCommandHandler.register(
+                        dispatcher,
+                        config,
+                        chatListener,
+                        priceService,
+                        flipScanner,
+                        () -> pendingOpenGui.set(true)
+                )
         );
 
         HudElementRegistry.attachElementAfter(
