@@ -191,7 +191,6 @@ public class HypixelPriceService {
             double weightedFreshnessSum = 0.0;
             double totalWeightSum = 0.0;
 
-            // 1. SkyAH (aktuellerer 24h/Clean-Schnitt -> niedrigster historischer Abschlag: 2.5%)
             double skyAhRef = entry.skyAhCleanMedian > 0 ? entry.skyAhCleanMedian : entry.skyAhMedian;
             if (skyAhRef > 0) {
                 double ageHours = computeAgeHours(now, entry.skyAhUpdatedMs);
@@ -207,7 +206,6 @@ public class HypixelPriceService {
                 sourcesCount++;
             }
 
-            // 2. Moulberry NEU (3-Tage-Schnitt -> konservativerer Abschlag: 4.5% + Altersabschlag)
             double moulberryRef = entry.moulberry3DayCleanPrice > 0
                     ? entry.moulberry3DayCleanPrice
                     : (entry.moulberry3DayAvgPrice > 0 ? entry.moulberry3DayAvgPrice : entry.moulberry3DayLbin);
@@ -225,7 +223,6 @@ public class HypixelPriceService {
                 sourcesCount++;
             }
 
-            // 3. SkyCofl (7-Tage-Historie -> konservativster Abschlag: 6.0% + Altersabschlag)
             if (entry.skyCofl7dMedian > 0) {
                 double ageHours = computeAgeHours(now, entry.skyCoflUpdatedMs);
                 double freshness = computeRecencyDecay(ageHours);
@@ -280,9 +277,6 @@ public class HypixelPriceService {
         }
     }
 
-    /**
-     * Multi-Horizont-Trendanalyse aus Live-Markt, kurzfristigen Verkäufen und 3d/7d-Historie.
-     */
     public TrendAnalysis analyzeTrend(
             double liveCleanRefPrice,
             double recentVerifiedSalesEma,
@@ -308,7 +302,6 @@ public class HypixelPriceService {
         double midDeltaPct = (liveCleanRefPrice - midRef) / Math.max(1.0, midRef);
         double longDeltaPct = (liveCleanRefPrice - longRef) / Math.max(1.0, longRef);
 
-        // Kurzfristige Bewegung zählt doppelt so stark wie 7d-Historie
         double momentum = clamp(
                 (0.52 * clamp(shortDeltaPct / 0.14, -1.0, 1.0))
                         + (0.30 * clamp(midDeltaPct / 0.20, -1.0, 1.0))
@@ -327,10 +320,8 @@ public class HypixelPriceService {
             hardReject = true;
         } else if (momentum <= -0.14 || (shortDeltaPct <= -0.07 && midDeltaPct <= -0.06)) {
             regime = TrendRegime.DOWNTREND;
-            // Konservativer Abschlag auf den Zielverkaufspreis im Abwärtstrend (-3% bis -7%)
             targetSellMultiplier = clamp(1.0 + (momentum * 0.11), 0.92, 0.97);
         } else if (shortDeltaPct <= -0.04 && longDeltaPct >= 0.03) {
-            // Kurzfristiger Rücksetzer in einem insgesamt steigenden Markt
             regime = TrendRegime.DIP_IN_UPTREND;
             targetSellMultiplier = 0.99;
         } else if (momentum >= 0.34 && shortDeltaPct > 0.03) {
@@ -351,10 +342,12 @@ public class HypixelPriceService {
     public Optional<PriceStats> getPriceStats(String itemName) {
         return getMarketConsensus(itemName, itemName)
                 .map(c -> new PriceStats(
+                        itemName,
                         c.consensusBasePrice(),
                         c.consensusBasePrice(),
                         (int) Math.max(1, Math.round(c.estimatedDailyVolume() * 3.0)),
-                        "KI-Konsens (" + c.sourcesCount() + " Quellen)"
+                        "KI-Konsens (" + c.sourcesCount() + " Quellen)",
+                        System.currentTimeMillis()
                 ));
     }
 
