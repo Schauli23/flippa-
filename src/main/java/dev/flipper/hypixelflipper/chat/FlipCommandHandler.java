@@ -13,6 +13,7 @@ import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.CoflnetTrainingService;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
+import dev.flipper.hypixelflipper.util.ModStoragePaths;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.Minecraft;
@@ -134,7 +135,7 @@ public class FlipCommandHandler {
                         Path exported = chatListener.exportToCsv();
                         HypixelChatListener.sendClientMessage(
                                 Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                                        .append(Component.literal("CSV-Export gespeichert unter: " + exported.getFileName())
+                                        .append(Component.literal("CSV-Export gespeichert unter: " + exported)
                                                 .withStyle(GREEN))
                         );
                     } catch (Exception e) {
@@ -183,8 +184,8 @@ public class FlipCommandHandler {
                                     .withStyle(GREEN))
             );
             HypixelChatListener.sendClientMessage(
-                    Component.literal("  ↳ Portierbare Datei: ").withStyle(DARK_GRAY)
-                            .append(Component.literal("config/" + res.primaryExportFile().getFileName()).withStyle(AQUA))
+                    Component.literal("  ↳ Speicherort: ").withStyle(DARK_GRAY)
+                            .append(Component.literal(res.primaryExportFile().toString()).withStyle(AQUA))
             );
         } catch (Exception e) {
             HypixelChatListener.sendClientMessage(
@@ -284,10 +285,11 @@ public class FlipCommandHandler {
                         .append(Component.literal("Profit: ").withStyle(GRAY))
                         .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitStyle))
                         .append(Component.literal(String.format(Locale.US,
-                                " | Flips: %d (%.1f%%) | Aktiv: %d | KI-Reife: %.0f%% | Scanner: %s ",
+                                " | Flips: %d (%.1f%%) | Aktiv: %d | KI-Reife: %.0f%% | Scanner: %s | Config: %s ",
                                 completed, winRate, active,
                                 database.getModelMaturityFactor() * 100.0,
-                                flipScanner.isAutoScanEnabled() ? "AN" : "AUS")).withStyle(GRAY))
+                                flipScanner.isAutoScanEnabled() ? "AN" : "AUS",
+                                ModStoragePaths.getShortDisplayPath())).withStyle(GRAY))
                         .append(Component.literal("[GUI öffnen]").withStyle(guiBtnStyle))
         );
 
