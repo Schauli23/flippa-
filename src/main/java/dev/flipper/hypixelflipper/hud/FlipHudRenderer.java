@@ -49,7 +49,7 @@ public class FlipHudRenderer {
 
     public void renderHud(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
         Minecraft mc = Minecraft.getInstance();
-        if (!config.hudEnabled || mc.player == null || mc.options.hideGui) {
+       if (!config.hudEnabled || mc.player == null || (mc.gui != null && mc.gui.hud != null && mc.gui.hud.isHidden())) {
             return;
         }
 
