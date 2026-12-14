@@ -79,13 +79,13 @@ public class HypixelChatListener {
     private final HypixelPriceService priceService;
     private final ItemIntelligenceDatabase database;
 
-    private final List<ActiveFlip> activeFlips = Collections.synchronizedList(new ArrayList<>());
-    private final List<ActiveFlip> flipHistory = Collections.synchronizedList(new ArrayList<>());
+    private final List<TrackedFlipEntry> activeFlips = Collections.synchronizedList(new ArrayList<>());
+    private final List<TrackedFlipEntry> flipHistory = Collections.synchronizedList(new ArrayList<>());
 
     private volatile double sessionProfit = 0.0;
     private volatile int completedFlipCount = 0;
     private volatile int winningFlipCount = 0;
-    private volatile ActiveFlip lastKnownFlip = null;
+    private volatile TrackedFlipEntry lastKnownFlip = null;
 
     public HypixelChatListener(
             FlipperConfig config,
@@ -150,7 +150,7 @@ public class HypixelChatListener {
         String comparableKey = resolveComparableKey(cleanDisplay);
         double expectedSellPrice = estimateExpectedSellPrice(cleanDisplay, comparableKey, buyPrice);
 
-        ActiveFlip flip = new ActiveFlip(cleanDisplay, buyPrice, expectedSellPrice);
+        TrackedFlipEntry flip = new TrackedFlipEntry(cleanDisplay, buyPrice, expectedSellPrice);
         activeFlips.add(flip);
         flipHistory.add(flip);
         lastKnownFlip = flip;
@@ -175,7 +175,7 @@ public class HypixelChatListener {
 
     private void handleAuctionStarted(String rawItemName) {
         String cleanDisplay = cleanItemDisplayName(rawItemName);
-        ActiveFlip matching = findMatchingActiveFlip(cleanDisplay);
+        TrackedFlipEntry matching = findMatchingActiveFlip(cleanDisplay);
         if (matching != null && config.chatNotificationsEnabled) {
             sendClientMessage(
                     Component.literal("[Flipper Relist] ").withStyle(GOLD_BOLD)
@@ -191,7 +191,7 @@ public class HypixelChatListener {
         String comparableKey = resolveComparableKey(cleanDisplay);
         long now = System.currentTimeMillis();
 
-        ActiveFlip matchedFlip = removeMatchingActiveFlip(cleanDisplay);
+        TrackedFlipEntry matchedFlip = removeMatchingActiveFlip(cleanDisplay);
         double buyPrice;
         double expectedSellPrice;
         long holdDurationMs;
@@ -209,7 +209,7 @@ public class HypixelChatListener {
             expectedSellPrice = collectedCoins;
             holdDurationMs = 0L;
 
-            ActiveFlip synthetic = new ActiveFlip(cleanDisplay, buyPrice, expectedSellPrice);
+            TrackedFlipEntry synthetic = new TrackedFlipEntry(cleanDisplay, buyPrice, expectedSellPrice);
             synthetic.markSold(collectedCoins);
             flipHistory.add(synthetic);
             lastKnownFlip = synthetic;
@@ -275,10 +275,10 @@ public class HypixelChatListener {
         return baseName;
     }
 
-    private ActiveFlip findMatchingActiveFlip(String cleanDisplay) {
+    private TrackedFlipEntry findMatchingActiveFlip(String cleanDisplay) {
         String targetBase = stripReforgePrefix(cleanDisplay).toLowerCase(Locale.ROOT);
         synchronized (activeFlips) {
-            for (ActiveFlip flip : activeFlips) {
+            for (TrackedFlipEntry flip : activeFlips) {
                 String flipBase = stripReforgePrefix(flip.itemName).toLowerCase(Locale.ROOT);
                 if (flipBase.equals(targetBase) || flipBase.contains(targetBase) || targetBase.contains(flipBase)) {
                     return flip;
@@ -288,11 +288,11 @@ public class HypixelChatListener {
         return null;
     }
 
-    private ActiveFlip removeMatchingActiveFlip(String cleanDisplay) {
+    private TrackedFlipEntry removeMatchingActiveFlip(String cleanDisplay) {
         String targetBase = stripReforgePrefix(cleanDisplay).toLowerCase(Locale.ROOT);
         synchronized (activeFlips) {
             for (int i = 0; i < activeFlips.size(); i++) {
-                ActiveFlip flip = activeFlips.get(i);
+                TrackedFlipEntry flip = activeFlips.get(i);
                 String flipBase = stripReforgePrefix(flip.itemName).toLowerCase(Locale.ROOT);
                 if (flipBase.equals(targetBase) || flipBase.contains(targetBase) || targetBase.contains(flipBase)) {
                     return activeFlips.remove(i);
@@ -312,7 +312,7 @@ public class HypixelChatListener {
         DateTimeFormatter timeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault());
 
-        List<ActiveFlip> snapshot;
+        List<TrackedFlipEntry> snapshot;
         synchronized (flipHistory) {
             snapshot = new ArrayList<>(flipHistory);
         }
@@ -321,10 +321,10 @@ public class HypixelChatListener {
             writer.write("Zeitpunkt,Item,Status,Kaufpreis,Zielpreis,Verkaufspreis,NettoProfit");
             writer.newLine();
 
-            for (ActiveFlip flip : snapshot) {
+            for (TrackedFlipEntry flip : snapshot) {
                 String timeStr = timeFmt.format(Instant.ofEpochMilli(flip.buyTimestampMs));
                 String escapedName = "\"" + flip.itemName.replace("\"", "\"\"") + "\"";
-                double net = flip.status == ActiveFlip.Status.SOLD
+                double net = flip.sold
                         ? flip.netProfit
                         : flip.getEstimatedNetProfit(config.auctionTaxRate);
 
@@ -332,7 +332,7 @@ public class HypixelChatListener {
                         "%s,%s,%s,%.2f,%.2f,%.2f,%.2f",
                         timeStr,
                         escapedName,
-                        flip.status.name(),
+                        flip.sold ? "SOLD" : "ACTIVE",
                         flip.buyPrice,
                         flip.expectedSellPrice,
                         flip.actualSellPrice,
@@ -373,20 +373,21 @@ public class HypixelChatListener {
     }
 
     public Optional<ActiveFlip> getCurrentFlip() {
+        TrackedFlipEntry target = null;
         if (!activeFlips.isEmpty()) {
             synchronized (activeFlips) {
                 if (!activeFlips.isEmpty()) {
-                    return Optional.of(activeFlips.getLast());
+                    target = activeFlips.getLast();
                 }
             }
         }
-        return Optional.ofNullable(lastKnownFlip);
-    }
-
-    public List<ActiveFlip> getFlipHistory() {
-        synchronized (flipHistory) {
-            return new ArrayList<>(flipHistory);
+        if (target == null) {
+            target = lastKnownFlip;
         }
+        if (target == null) {
+            return Optional.empty();
+        }
+        return Optional.of(target.toActiveFlipModel());
     }
 
     public static void sendClientMessage(Component message) {
@@ -394,18 +395,13 @@ public class HypixelChatListener {
         if (mc == null || message == null) {
             return;
         }
-        Runnable sendTask = () -> {
-            if (mc.gui != null && mc.gui.getChat() != null) {
-                mc.gui.getChat().addMessage(message);
-            } else if (mc.player != null) {
-                mc.player.displayClientMessage(message, false);
+        mc.execute(() -> {
+            if (mc.player != null) {
+                mc.player.sendSystemMessage(message);
+            } else if (mc.gui != null) {
+                mc.gui.chat().addClientSystemMessage(message);
             }
-        };
-        if (mc.isSameThread()) {
-            sendTask.run();
-        } else {
-            mc.execute(sendTask);
-        }
+        });
     }
 
     public static String formatCoins(double coins) {
@@ -461,5 +457,42 @@ public class HypixelChatListener {
 
     private static String stripFormatting(String s) {
         return s == null ? "" : s.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
+    }
+
+    private static final class TrackedFlipEntry {
+        final String itemName;
+        final double buyPrice;
+        final double expectedSellPrice;
+        final long buyTimestampMs;
+        boolean sold = false;
+        double actualSellPrice = 0.0;
+        double netProfit = 0.0;
+
+        TrackedFlipEntry(String itemName, double buyPrice, double expectedSellPrice) {
+            this.itemName = itemName;
+            this.buyPrice = buyPrice;
+            this.expectedSellPrice = expectedSellPrice;
+            this.buyTimestampMs = System.currentTimeMillis();
+        }
+
+        void markSold(double collectedCoins) {
+            this.sold = true;
+            this.actualSellPrice = collectedCoins;
+            this.netProfit = collectedCoins - this.buyPrice;
+        }
+
+        double getEstimatedNetProfit(double taxRate) {
+            return (expectedSellPrice * (1.0 - Math.max(0.0, taxRate))) - buyPrice;
+        }
+
+        ActiveFlip toActiveFlipModel() {
+            ActiveFlip af = new ActiveFlip(itemName, buyPrice, expectedSellPrice);
+            if (sold) {
+                af.status = ActiveFlip.Status.SOLD;
+                af.actualSellPrice = actualSellPrice;
+                af.netProfit = netProfit;
+            }
+            return af;
+        }
     }
 }
