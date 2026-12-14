@@ -8,10 +8,10 @@ import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.model.PriceStats;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,6 +37,16 @@ public class HypixelChatListener {
     private static final Path HISTORY_PATH = FabricLoader.getInstance()
             .getConfigDir()
             .resolve("hypixelflipper_history.json");
+
+    private static final Style GOLD_BOLD = Style.EMPTY.withColor(0xFFAA00).withBold(true);
+    private static final Style GRAY = Style.EMPTY.withColor(0xAAAAAA);
+    private static final Style AQUA = Style.EMPTY.withColor(0x55FFFF);
+    private static final Style WHITE = Style.EMPTY.withColor(0xFFFFFF);
+    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
+    private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
+    private static final Style YELLOW = Style.EMPTY.withColor(0xFFFF55);
+    private static final Style RED = Style.EMPTY.withColor(0xFF5555);
+    private static final Style RED_BOLD = Style.EMPTY.withColor(0xFF5555).withBold(true);
 
     private static final Pattern BIN_BUY_PATTERN = Pattern.compile(
             "^You purchased (.+?) for ([\\d,]+(?:\\.\\d+)?) coins!$"
@@ -143,17 +153,17 @@ public class HypixelChatListener {
 
         if (config.chatNotificationsEnabled && expectedSell > 0) {
             double estProfit = flip.getEstimatedNetProfit(config.auctionTaxRate);
-            ChatFormatting profitColor = estProfit >= config.minProfitCoins
-                    ? ChatFormatting.GREEN
-                    : (estProfit >= 0 ? ChatFormatting.YELLOW : ChatFormatting.RED);
+            Style profitStyle = estProfit >= config.minProfitCoins
+                    ? GREEN
+                    : (estProfit >= 0 ? YELLOW : RED);
 
-            MutableComponent line = Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                    .append(Component.literal("Kauf: ").withStyle(ChatFormatting.GRAY))
-                    .append(Component.literal(itemName).withStyle(ChatFormatting.AQUA))
-                    .append(Component.literal(" (" + formatCoins(buyPrice) + ") | Ziel-Median: ").withStyle(ChatFormatting.GRAY))
-                    .append(Component.literal(formatCoins(expectedSell)).withStyle(ChatFormatting.WHITE))
-                    .append(Component.literal(" | Est. Profit: ").withStyle(ChatFormatting.GRAY))
-                    .append(Component.literal(formatSignedCoins(estProfit)).withStyle(profitColor));
+            MutableComponent line = Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
+                    .append(Component.literal("Kauf: ").withStyle(GRAY))
+                    .append(Component.literal(itemName).withStyle(AQUA))
+                    .append(Component.literal(" (" + formatCoins(buyPrice) + ") | Ziel-Median: ").withStyle(GRAY))
+                    .append(Component.literal(formatCoins(expectedSell)).withStyle(WHITE))
+                    .append(Component.literal(" | Est. Profit: ").withStyle(GRAY))
+                    .append(Component.literal(formatSignedCoins(estProfit)).withStyle(profitStyle));
 
             sendClientMessage(line);
         }
@@ -182,12 +192,12 @@ public class HypixelChatListener {
         saveHistory();
 
         if (config.chatNotificationsEnabled) {
-            ChatFormatting resultColor = matched.netProfit >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED;
-            MutableComponent line = Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                    .append(Component.literal("Verkauft: ").withStyle(ChatFormatting.GRAY))
-                    .append(Component.literal(matched.itemName).withStyle(ChatFormatting.AQUA))
-                    .append(Component.literal(" für " + formatCoins(sellPrice) + " | Netto-Ergebnis: ").withStyle(ChatFormatting.GRAY))
-                    .append(Component.literal(formatSignedCoins(matched.netProfit)).withStyle(resultColor, ChatFormatting.BOLD));
+            Style resultStyle = matched.netProfit >= 0 ? GREEN_BOLD : RED_BOLD;
+            MutableComponent line = Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
+                    .append(Component.literal("Verkauft: ").withStyle(GRAY))
+                    .append(Component.literal(matched.itemName).withStyle(AQUA))
+                    .append(Component.literal(" für " + formatCoins(sellPrice) + " | Netto-Ergebnis: ").withStyle(GRAY))
+                    .append(Component.literal(formatSignedCoins(matched.netProfit)).withStyle(resultStyle));
 
             sendClientMessage(line);
         }
@@ -266,8 +276,8 @@ public class HypixelChatListener {
 
     public static void sendClientMessage(Component component) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null) {
-            mc.gui.getChat().addMessage(component);
+        if (mc.player != null && mc.gui != null) {
+            mc.gui.addMessage(component);
         }
     }
 
