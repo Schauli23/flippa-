@@ -4,7 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -20,16 +20,16 @@ public class FlipCommandHandler {
             HypixelChatListener chatListener,
             HypixelPriceService priceService
     ) {
-        dispatcher.register(ClientCommandManager.literal("flip")
+        dispatcher.register(ClientCommands.literal("flip")
                 .executes(ctx -> {
                     printStatus(config, chatListener, priceService);
                     return 1;
                 })
-                .then(ClientCommandManager.literal("status").executes(ctx -> {
+                .then(ClientCommands.literal("status").executes(ctx -> {
                     printStatus(config, chatListener, priceService);
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("reset").executes(ctx -> {
+                .then(ClientCommands.literal("reset").executes(ctx -> {
                     chatListener.resetSession();
                     HypixelChatListener.sendClientMessage(
                             Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
@@ -38,7 +38,7 @@ public class FlipCommandHandler {
                     );
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("export").executes(ctx -> {
+                .then(ClientCommands.literal("export").executes(ctx -> {
                     try {
                         Path exported = chatListener.exportToCsv();
                         HypixelChatListener.sendClientMessage(
@@ -54,7 +54,7 @@ public class FlipCommandHandler {
                     }
                     return 1;
                 }))
-                .then(ClientCommandManager.literal("reload").executes(ctx -> {
+                .then(ClientCommands.literal("reload").executes(ctx -> {
                     FlipperConfig reloaded = FlipperConfig.load();
                     config.hudEnabled = reloaded.hudEnabled;
                     config.hudX = reloaded.hudX;
