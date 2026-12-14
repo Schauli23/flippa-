@@ -5,12 +5,12 @@ import dev.flipper.hypixelflipper.config.FlipperConfig;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.model.PriceStats;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -21,6 +21,18 @@ import java.util.Locale;
 import java.util.Optional;
 
 public class FlipHudRenderer {
+    private static final Style GOLD = Style.EMPTY.withColor(0xFFAA00);
+    private static final Style GOLD_BOLD = Style.EMPTY.withColor(0xFFAA00).withBold(true);
+    private static final Style GRAY = Style.EMPTY.withColor(0xAAAAAA);
+    private static final Style DARK_GRAY_ITALIC = Style.EMPTY.withColor(0x555555).withItalic(true);
+    private static final Style WHITE = Style.EMPTY.withColor(0xFFFFFF);
+    private static final Style AQUA = Style.EMPTY.withColor(0x55FFFF);
+    private static final Style YELLOW = Style.EMPTY.withColor(0xFFFF55);
+    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
+    private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
+    private static final Style RED = Style.EMPTY.withColor(0xFF5555);
+    private static final Style RED_BOLD = Style.EMPTY.withColor(0xFF5555).withBold(true);
+
     private final FlipperConfig config;
     private final HypixelChatListener chatListener;
     private final HypixelPriceService priceService;
@@ -85,19 +97,18 @@ public class FlipHudRenderer {
         int completedCount = chatListener.getCompletedFlipCount();
         double winRate = chatListener.getWinRatePercent();
 
-        ChatFormatting profitColor = sessionProfit >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED;
+        Style profitStyle = sessionProfit >= 0 ? GREEN_BOLD : RED_BOLD;
 
-        lines.add(Component.literal("Hypixel Flipper")
-                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        lines.add(Component.literal("Hypixel Flipper").withStyle(GOLD_BOLD));
 
-        lines.add(Component.literal("Session-Profit: ").withStyle(ChatFormatting.GRAY)
+        lines.add(Component.literal("Session-Profit: ").withStyle(GRAY)
                 .append(Component.literal(HypixelChatListener.formatSignedCoins(sessionProfit))
-                        .withStyle(profitColor, ChatFormatting.BOLD)));
+                        .withStyle(profitStyle)));
 
-        lines.add(Component.literal("Flips: ").withStyle(ChatFormatting.GRAY)
-                .append(Component.literal(String.valueOf(completedCount)).withStyle(ChatFormatting.WHITE))
-                .append(Component.literal(" | Quote: ").withStyle(ChatFormatting.GRAY))
-                .append(Component.literal(String.format(Locale.US, "%.1f%%", winRate)).withStyle(ChatFormatting.AQUA)));
+        lines.add(Component.literal("Flips: ").withStyle(GRAY)
+                .append(Component.literal(String.valueOf(completedCount)).withStyle(WHITE))
+                .append(Component.literal(" | Quote: ").withStyle(GRAY))
+                .append(Component.literal(String.format(Locale.US, "%.1f%%", winRate)).withStyle(AQUA)));
 
         Optional<ActiveFlip> flipOpt = chatListener.getCurrentFlip();
         if (flipOpt.isPresent()) {
@@ -105,24 +116,23 @@ public class FlipHudRenderer {
             double netProfit = flip.status == ActiveFlip.Status.SOLD
                     ? flip.netProfit
                     : flip.getEstimatedNetProfit(config.auctionTaxRate);
-            ChatFormatting estColor = netProfit >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED;
+            Style estStyle = netProfit >= 0 ? GREEN : RED;
 
-            lines.add(Component.literal("Aktuell: ").withStyle(ChatFormatting.GRAY)
-                    .append(Component.literal(truncate(flip.itemName, 22)).withStyle(ChatFormatting.YELLOW)));
+            lines.add(Component.literal("Aktuell: ").withStyle(GRAY)
+                    .append(Component.literal(truncate(flip.itemName, 22)).withStyle(YELLOW)));
 
-            lines.add(Component.literal("Kauf: ").withStyle(ChatFormatting.GRAY)
-                    .append(Component.literal(HypixelChatListener.formatCoins(flip.buyPrice)).withStyle(ChatFormatting.WHITE))
-                    .append(Component.literal(" -> Ziel: ").withStyle(ChatFormatting.GRAY))
+            lines.add(Component.literal("Kauf: ").withStyle(GRAY)
+                    .append(Component.literal(HypixelChatListener.formatCoins(flip.buyPrice)).withStyle(WHITE))
+                    .append(Component.literal(" -> Ziel: ").withStyle(GRAY))
                     .append(Component.literal(flip.expectedSellPrice > 0
                             ? HypixelChatListener.formatCoins(flip.expectedSellPrice)
-                            : "n/a").withStyle(ChatFormatting.WHITE)));
+                            : "n/a").withStyle(WHITE)));
 
             String profitLabel = flip.status == ActiveFlip.Status.SOLD ? "Realisiert: " : "Est. Profit (-1%): ";
-            lines.add(Component.literal(profitLabel).withStyle(ChatFormatting.GRAY)
-                    .append(Component.literal(HypixelChatListener.formatSignedCoins(netProfit)).withStyle(estColor)));
+            lines.add(Component.literal(profitLabel).withStyle(GRAY)
+                    .append(Component.literal(HypixelChatListener.formatSignedCoins(netProfit)).withStyle(estStyle)));
         } else {
-            lines.add(Component.literal("Warte auf /ah Transaktion...")
-                    .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
+            lines.add(Component.literal("Warte auf /ah Transaktion...").withStyle(DARK_GRAY_ITALIC));
         }
 
         return lines;
@@ -148,13 +158,13 @@ public class FlipHudRenderer {
 
         tooltipLines.add(Component.empty());
         tooltipLines.add(Component.literal("◆ Flipper Median (" + stats.source() + "): ")
-                .withStyle(ChatFormatting.GOLD)
+                .withStyle(GOLD)
                 .append(Component.literal(HypixelChatListener.formatCoins(stats.medianPrice()))
-                        .withStyle(ChatFormatting.YELLOW)));
+                        .withStyle(YELLOW)));
         tooltipLines.add(Component.literal("  Netto nach 1% Steuer: ")
-                .withStyle(ChatFormatting.GRAY)
+                .withStyle(GRAY)
                 .append(Component.literal(HypixelChatListener.formatCoins(afterTaxValue))
-                        .withStyle(ChatFormatting.GREEN)));
+                        .withStyle(GREEN)));
     }
 
     private static String truncate(String text, int maxLen) {
