@@ -7,6 +7,7 @@ import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 
@@ -28,13 +29,18 @@ public class FlipCommandHandler {
             FlipperConfig config,
             HypixelChatListener chatListener,
             HypixelPriceService priceService,
-            AuctionFlipScanner flipScanner
+            AuctionFlipScanner flipScanner,
+            Runnable requestOpenGui
     ) {
         dispatcher.register(ClientCommands.literal("flip")
                 .executes(ctx -> {
                     printStatus(config, chatListener, priceService, flipScanner);
                     return 1;
                 })
+                .then(ClientCommands.literal("gui").executes(ctx -> {
+                    requestOpenGui.run();
+                    return 1;
+                }))
                 .then(ClientCommands.literal("status").executes(ctx -> {
                     printStatus(config, chatListener, priceService, flipScanner);
                     return 1;
@@ -49,7 +55,7 @@ public class FlipCommandHandler {
                     HypixelChatListener.sendClientMessage(
                             Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                                     .append(Component.literal(nextState
-                                                    ? "Auto-Flip-Scanner aktiviert (alle 60 Sek.)."
+                                                    ? "Auto-Flip-Scanner aktiviert."
                                                     : "Auto-Flip-Scanner pausiert.")
                                             .withStyle(nextState ? GREEN : YELLOW))
                     );
@@ -116,16 +122,21 @@ public class FlipCommandHandler {
         double winRate = chatListener.getWinRatePercent();
 
         Style profitStyle = profit >= 0 ? GREEN : RED;
+        Style guiBtnStyle = Style.EMPTY
+                .withColor(0x55FFFF)
+                .withBold(true)
+                .withUnderlined(true)
+                .withClickEvent(new ClickEvent.RunCommand("/flip gui"));
 
         HypixelChatListener.sendClientMessage(
                 Component.literal("[Flipper Status] ").withStyle(GOLD_BOLD)
                         .append(Component.literal("Profit: ").withStyle(GRAY))
                         .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitStyle))
                         .append(Component.literal(String.format(Locale.US,
-                                " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Scanner: %s (%d Funde)",
+                                " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Scanner: %s ",
                                 completed, winRate, active,
-                                flipScanner.isAutoScanEnabled() ? "AN" : "AUS",
-                                flipScanner.getTotalFlipsFound())).withStyle(GRAY))
+                                flipScanner.isAutoScanEnabled() ? "AN" : "AUS")).withStyle(GRAY))
+                        .append(Component.literal("[GUI öffnen]").withStyle(guiBtnStyle))
         );
 
         chatListener.getCurrentFlip().ifPresent(flip -> {
