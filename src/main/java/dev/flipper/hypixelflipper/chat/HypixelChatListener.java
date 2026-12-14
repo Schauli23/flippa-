@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -398,8 +399,6 @@ public class HypixelChatListener {
         mc.execute(() -> {
             if (mc.player != null) {
                 mc.player.sendSystemMessage(message);
-            } else if (mc.gui != null) {
-                mc.gui.chat().addClientSystemMessage(message);
             }
         });
     }
@@ -460,6 +459,7 @@ public class HypixelChatListener {
     }
 
     private static final class TrackedFlipEntry {
+        final String id;
         final String itemName;
         final double buyPrice;
         final double expectedSellPrice;
@@ -469,6 +469,7 @@ public class HypixelChatListener {
         double netProfit = 0.0;
 
         TrackedFlipEntry(String itemName, double buyPrice, double expectedSellPrice) {
+            this.id = UUID.randomUUID().toString();
             this.itemName = itemName;
             this.buyPrice = buyPrice;
             this.expectedSellPrice = expectedSellPrice;
@@ -486,9 +487,14 @@ public class HypixelChatListener {
         }
 
         ActiveFlip toActiveFlipModel() {
-            ActiveFlip af = new ActiveFlip(itemName, buyPrice, expectedSellPrice);
+            ActiveFlip af = new ActiveFlip(
+                    id,
+                    itemName,
+                    buyPrice,
+                    expectedSellPrice,
+                    sold ? ActiveFlip.Status.SOLD : ActiveFlip.Status.ACTIVE
+            );
             if (sold) {
-                af.status = ActiveFlip.Status.SOLD;
                 af.actualSellPrice = actualSellPrice;
                 af.netProfit = netProfit;
             }
