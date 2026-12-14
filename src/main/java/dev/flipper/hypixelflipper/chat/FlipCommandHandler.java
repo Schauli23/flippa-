@@ -2,6 +2,9 @@ package dev.flipper.hypixelflipper.chat;
 
 import com.mojang.brigadier.CommandDispatcher;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
+import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase;
+import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase.AiModelState;
+import dev.flipper.hypixelflipper.gui.FlipperGuiScreen.ViewTab;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
@@ -13,6 +16,7 @@ import net.minecraft.network.chat.Style;
 
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 public class FlipCommandHandler {
 
@@ -30,19 +34,28 @@ public class FlipCommandHandler {
             HypixelChatListener chatListener,
             HypixelPriceService priceService,
             AuctionFlipScanner flipScanner,
-            Runnable requestOpenGui
+            ItemIntelligenceDatabase database,
+            Consumer<ViewTab> requestOpenGui
     ) {
         dispatcher.register(ClientCommands.literal("flip")
                 .executes(ctx -> {
-                    printStatus(config, chatListener, priceService, flipScanner);
+                    printStatus(config, chatListener, flipScanner, database);
                     return 1;
                 })
                 .then(ClientCommands.literal("gui").executes(ctx -> {
-                    requestOpenGui.run();
+                    requestOpenGui.accept(ViewTab.LIVE_DEALS);
+                    return 1;
+                }))
+                .then(ClientCommands.literal("db").executes(ctx -> {
+                    requestOpenGui.accept(ViewTab.DATABASE);
+                    return 1;
+                }))
+                .then(ClientCommands.literal("ai").executes(ctx -> {
+                    printAiStats(database);
                     return 1;
                 }))
                 .then(ClientCommands.literal("status").executes(ctx -> {
-                    printStatus(config, chatListener, priceService, flipScanner);
+                    printStatus(config, chatListener, flipScanner, database);
                     return 1;
                 }))
                 .then(ClientCommands.literal("scan").executes(ctx -> {
@@ -100,9 +113,10 @@ public class FlipCommandHandler {
 
                     priceService.forceRefreshAsync();
                     flipScanner.triggerScanAsync(false);
+                    database.saveNow();
                     HypixelChatListener.sendClientMessage(
                             Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                                    .append(Component.literal("Konfiguration neu geladen & AH-Scan gestartet.")
+                                    .append(Component.literal("Konfiguration neu geladen & KI-Datenbank gespeichert.")
                                             .withStyle(GREEN))
                     );
                     return 1;
@@ -110,11 +124,41 @@ public class FlipCommandHandler {
         );
     }
 
+    private static void printAiStats(ItemIntelligenceDatabase database) {
+        AiModelState ai = database.getModelStateSnapshot();
+        Style dbBtnStyle = Style.EMPTY
+                .withColor(0x55FFFF)
+                .withBold(true)
+                .withUnderlined(true)
+                .withClickEvent(new ClickEvent.RunCommand("/flip db"));
+
+        HypixelChatListener.sendClientMessage(
+                Component.literal("[Flipper KI] ").withStyle(GOLD_BOLD)
+                        .append(Component.literal(String.format(Locale.US,
+                                "Datenbank: %d Items (%d Markt-Scans) | Kalibrierung: %.0f%% | Episoden: %d ",
+                                database.getTotalTrackedItems(),
+                                database.getTotalMarketObservations(),
+                                ai.globalProfitCalibration * 100.0,
+                                ai.totalLearningEpisodes)).withStyle(GRAY))
+                        .append(Component.literal("[Datenbank öffnen]").withStyle(dbBtnStyle))
+        );
+        HypixelChatListener.sendClientMessage(
+                Component.literal("  ↳ KI-Gewichte: ").withStyle(DARK_GRAY)
+                        .append(Component.literal(String.format(Locale.US,
+                                "Rabatt %.0f%% | Liquidität %.0f%% | Verkäufer %.0f%% | Stabilität %.0f%% | Erfahrung %.0f%%",
+                                ai.weightDiscount * 100.0,
+                                ai.weightLiquidity * 100.0,
+                                ai.weightSellerDiversity * 100.0,
+                                ai.weightStability * 100.0,
+                                ai.weightPersonalTrack * 100.0)).withStyle(AQUA))
+        );
+    }
+
     private static void printStatus(
             FlipperConfig config,
             HypixelChatListener chatListener,
-            HypixelPriceService priceService,
-            AuctionFlipScanner flipScanner
+            AuctionFlipScanner flipScanner,
+            ItemIntelligenceDatabase database
     ) {
         double profit = chatListener.getSessionProfit();
         int completed = chatListener.getCompletedFlipCount();
@@ -133,8 +177,9 @@ public class FlipCommandHandler {
                         .append(Component.literal("Profit: ").withStyle(GRAY))
                         .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitStyle))
                         .append(Component.literal(String.format(Locale.US,
-                                " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Scanner: %s ",
+                                " | Flips: %d (%.1f%%) | Aktiv: %d | DB: %d Items | Scanner: %s ",
                                 completed, winRate, active,
+                                database.getTotalTrackedItems(),
                                 flipScanner.isAutoScanEnabled() ? "AN" : "AUS")).withStyle(GRAY))
                         .append(Component.literal("[GUI öffnen]").withStyle(guiBtnStyle))
         );
