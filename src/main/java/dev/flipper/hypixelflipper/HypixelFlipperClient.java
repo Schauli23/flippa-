@@ -5,6 +5,7 @@ import dev.flipper.hypixelflipper.chat.FlipCommandHandler;
 import dev.flipper.hypixelflipper.chat.HypixelChatListener;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
 import dev.flipper.hypixelflipper.hud.FlipHudRenderer;
+import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -38,6 +39,7 @@ public class HypixelFlipperClient implements ClientModInitializer {
         HypixelPriceService priceService = new HypixelPriceService(config);
         HypixelChatListener chatListener = new HypixelChatListener(config, priceService);
         FlipHudRenderer hudRenderer = new FlipHudRenderer(config, chatListener, priceService);
+        AuctionFlipScanner flipScanner = new AuctionFlipScanner(config);
 
         priceService.forceRefreshAsync();
 
@@ -58,6 +60,7 @@ public class HypixelFlipperClient implements ClientModInitializer {
                                         .withStyle(config.hudEnabled ? GREEN : GRAY))
                 );
             }
+            flipScanner.onClientTick();
         });
 
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -67,7 +70,7 @@ public class HypixelFlipperClient implements ClientModInitializer {
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                FlipCommandHandler.register(dispatcher, config, chatListener, priceService)
+                FlipCommandHandler.register(dispatcher, config, chatListener, priceService, flipScanner)
         );
 
         HudElementRegistry.attachElementAfter(
