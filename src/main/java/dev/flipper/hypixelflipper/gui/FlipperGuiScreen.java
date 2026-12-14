@@ -10,6 +10,7 @@ import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase.PortableImportResu
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner.FlipOpportunity;
 import dev.flipper.hypixelflipper.service.CoflnetTrainingService;
+import dev.flipper.hypixelflipper.util.ModStoragePaths;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -305,7 +306,7 @@ public class FlipperGuiScreen extends Screen {
             HypixelChatListener.sendClientMessage(
                     Component.literal("[Flipper DB] ").withStyle(GOLD_BOLD)
                             .append(Component.literal("Datenbank exportiert (" + res.itemCount() + " Items) & Paste-Code (FLIPDB1) in Zwischenablage kopiert! Datei: "
-                                    + res.primaryExportFile().getFileName()).withStyle(GREEN_BOLD))
+                                    + res.primaryExportFile()).withStyle(GREEN_BOLD))
             );
         } catch (Exception e) {
             this.statusBanner = "Export-Fehler: " + e.getMessage();
@@ -650,7 +651,7 @@ public class FlipperGuiScreen extends Screen {
         if (activeTab == ViewTab.DATABASE) {
             String banner = !statusBanner.isEmpty()
                     ? statusBanner
-                    : "Datenquelle: SkyCofl (sky.coflnet.com) | Datei: config/hypixelflipper_ai_database.json";
+                    : "Speicherort: " + ModStoragePaths.getShortDisplayPath() + "/hypixelflipper_ai_database.json";
             Component bannerComp = Component.literal(banner)
                     .withStyle(statusBannerError ? RED_BOLD : AQUA);
             graphics.text(this.font, bannerComp, centerX - (this.font.width(bannerComp) / 2), 221, 0xFFFFFFFF, true);
