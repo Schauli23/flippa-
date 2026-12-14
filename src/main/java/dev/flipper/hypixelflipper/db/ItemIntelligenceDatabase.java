@@ -2,7 +2,7 @@ package dev.flipper.hypixelflipper.db;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
+import dev.flipper.hypixelflipper.util.ModStoragePaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,11 +42,11 @@ public class ItemIntelligenceDatabase {
     public static final int CURRENT_SCHEMA_VERSION = 2;
     public static final String PASTE_PREFIX = "FLIPDB1:";
 
-    private static final Path CONFIG_DIR = FabricLoader.getInstance().getConfigDir();
-    private static final Path DB_PATH = CONFIG_DIR.resolve("hypixelflipper_ai_database.json");
-    private static final Path PORTABLE_EXPORT_PATH = CONFIG_DIR.resolve("hypixelflipper_db_export.json");
-    private static final Path DROP_IMPORT_PATH = CONFIG_DIR.resolve("hypixelflipper_db_import.json");
-    private static final Path BACKUP_PATH = CONFIG_DIR.resolve("hypixelflipper_ai_database.backup.json");
+    private static final Path CONFIG_DIR = ModStoragePaths.getConfigDir();
+    private static final Path DB_PATH = ModStoragePaths.getAiDatabaseFile();
+    private static final Path PORTABLE_EXPORT_PATH = ModStoragePaths.getPortableExportFile();
+    private static final Path DROP_IMPORT_PATH = ModStoragePaths.getDropImportFile();
+    private static final Path BACKUP_PATH = ModStoragePaths.getAiDatabaseBackupFile();
 
     private static final int MAX_RECENT_SNAPSHOTS = 24;
     private static final int MAX_RECENT_RELISTS = 80;
@@ -667,7 +667,7 @@ public class ItemIntelligenceDatabase {
         Files.writeString(PORTABLE_EXPORT_PATH, prettyJson, StandardCharsets.UTF_8);
 
         String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
-        Path archiveDir = CONFIG_DIR.resolve("flipper_db_exports");
+        Path archiveDir = ModStoragePaths.getExportArchiveDir();
         Files.createDirectories(archiveDir);
         Path timestampedPath = archiveDir.resolve("hypixelflipper_db_" + stamp + ".json");
         Files.writeString(timestampedPath, prettyJson, StandardCharsets.UTF_8);
@@ -964,28 +964,47 @@ public class ItemIntelligenceDatabase {
     public synchronized void saveNow() {
         try {
             Files.createDirectories(DB_PATH.getParent());
+            if (Files.exists(DB_PATH) && Files.size(DB_PATH) > 10L) {
+                Files.copy(DB_PATH, BACKUP_PATH, StandardCopyOption.REPLACE_EXISTING);
+            }
+
             DatabaseSnapshot snapshot = createSnapshot();
-            try (Writer writer = Files.newBufferedWriter(DB_PATH)) {
+            Path tempFile = DB_PATH.resolveSibling(DB_PATH.getFileName() + ".tmp");
+            try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
                 GSON.toJson(snapshot, writer);
             }
+            Files.move(tempFile, DB_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
-            LOGGER.warn("Konnte KI-Datenbank nicht speichern: {}", e.getMessage());
+            LOGGER.warn("Konnte KI-Datenbank nicht unter {} speichern: {}", DB_PATH, e.getMessage());
         }
     }
 
     private void loadFromDisk() {
-        if (!Files.exists(DB_PATH)) {
+        Path sourceToLoad = Files.exists(DB_PATH) ? DB_PATH : (Files.exists(BACKUP_PATH) ? BACKUP_PATH : null);
+        if (sourceToLoad == null) {
             return;
         }
-        try (Reader reader = Files.newBufferedReader(DB_PATH)) {
+        try (Reader reader = Files.newBufferedReader(sourceToLoad, StandardCharsets.UTF_8)) {
             DatabaseSnapshot snapshot = GSON.fromJson(reader, DatabaseSnapshot.class);
             if (snapshot != null) {
                 mergeSnapshotIntoCurrent(snapshot);
             }
-            LOGGER.info("KI-Datenbank geladen: {} Vergleichs-Items, {} Flipper im Leaderboard.",
-                    records.size(), leaderboard.size());
+            LOGGER.info("KI-Datenbank aus {} geladen: {} Vergleichs-Items, {} Flipper im Leaderboard.",
+                    sourceToLoad, records.size(), leaderboard.size());
         } catch (Exception e) {
-            LOGGER.warn("Konnte KI-Datenbank nicht laden: {}", e.getMessage());
+            LOGGER.warn("Haupt-Datenbank konnte nicht gelesen werden ({}), versuche Backup...", e.getMessage());
+            if (!sourceToLoad.equals(BACKUP_PATH) && Files.exists(BACKUP_PATH)) {
+                try (Reader backupReader = Files.newBufferedReader(BACKUP_PATH, StandardCharsets.UTF_8)) {
+                    DatabaseSnapshot backupSnapshot = GSON.fromJson(backupReader, DatabaseSnapshot.class);
+                    if (backupSnapshot != null) {
+                        mergeSnapshotIntoCurrent(backupSnapshot);
+                        saveNow();
+                        LOGGER.info("KI-Datenbank erfolgreich aus Backup wiederhergestellt!");
+                    }
+                } catch (Exception backupEx) {
+                    LOGGER.warn("Backup-Wiederherstellung fehlgeschlagen: {}", backupEx.getMessage());
+                }
+            }
         }
     }
 
