@@ -40,11 +40,12 @@ public class AuctionFlipScanner {
     private static final String AUCTIONS_API_URL = "https://api.hypixel.net/v2/skyblock/auctions?page=";
     private static final String MOJANG_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
-    private static final long AUTO_SCAN_INTERVAL_MS = 60_000L;
-    private static final int MAX_PAGES_TO_SCAN = 45;
+    // Prüft alle 2,5 Sekunden Seite 0 auf ein neues Hypixel-API-Update (lastUpdated)
+    private static final long POLL_INTERVAL_MS = 2_500L;
+    private static final int MAX_PAGES_TO_SCAN = 65;
     private static final int MIN_ACTIVE_LISTINGS = 4;
     private static final double MIN_ROI_PERCENT = 8.0;
-    private static final int MAX_PROPOSALS_PER_SCAN = 3;
+    private static final int MAX_PROPOSALS_PER_SCAN = 5;
 
     private static final Set<String> REFORGE_PREFIXES = Set.of(
             "ancient", "necrotic", "giant", "withered", "fabled", "spiritual", "precise",
@@ -73,7 +74,6 @@ public class AuctionFlipScanner {
     private static final Style AQUA = Style.EMPTY.withColor(0x55FFFF);
     private static final Style WHITE = Style.EMPTY.withColor(0xFFFFFF);
     private static final Style YELLOW = Style.EMPTY.withColor(0xFFFF55);
-    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
     private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
 
     private final FlipperConfig config;
@@ -85,16 +85,17 @@ public class AuctionFlipScanner {
     private final AtomicBoolean scanInProgress = new AtomicBoolean(false);
 
     private volatile boolean autoScanEnabled = true;
-    private volatile long lastScanEpochMs = 0L;
+    private volatile long lastPollEpochMs = 0L;
+    private volatile long lastSeenApiTimestamp = 0L;
     private volatile int totalFlipsFound = 0;
 
     public AuctionFlipScanner(FlipperConfig config) {
         this.config = config;
         this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(8))
+                .connectTimeout(Duration.ofSeconds(6))
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
-        this.executor = Executors.newFixedThreadPool(6, r -> {
+        this.executor = Executors.newFixedThreadPool(12, r -> {
             Thread t = new Thread(r, "HypixelFlipper-Scanner");
             t.setDaemon(true);
             return t;
@@ -110,7 +111,7 @@ public class AuctionFlipScanner {
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - lastScanEpochMs >= AUTO_SCAN_INTERVAL_MS) {
+        if (now - lastPollEpochMs >= POLL_INTERVAL_MS) {
             triggerScanAsync(false);
         }
     }
@@ -126,11 +127,11 @@ public class AuctionFlipScanner {
             return;
         }
 
-        lastScanEpochMs = System.currentTimeMillis();
+        lastPollEpochMs = System.currentTimeMillis();
         if (manualTrigger) {
             HypixelChatListener.sendClientMessage(
                     Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                            .append(Component.literal("Durchsuche Hypixel Auktionshaus nach BIN-Flips...").withStyle(GRAY))
+                            .append(Component.literal("Durchsuche Hypixel Auktionshaus sofort nach BIN-Flips...").withStyle(GRAY))
             );
         }
 
@@ -157,12 +158,21 @@ public class AuctionFlipScanner {
                 return;
             }
 
+            long apiLastUpdated = firstPage.has("lastUpdated") ? firstPage.get("lastUpdated").getAsLong() : 0L;
+            if (!manualTrigger && apiLastUpdated > 0L && apiLastUpdated <= lastSeenApiTimestamp) {
+                // Hypixel hat noch keinen neuen Snapshot veröffentlicht -> kein unnötiger Full-Scan
+                return;
+            }
+            if (apiLastUpdated > 0L) {
+                lastSeenApiTimestamp = apiLastUpdated;
+            }
+
             int totalPages = Math.min(firstPage.get("totalPages").getAsInt(), MAX_PAGES_TO_SCAN);
-            List<JsonObject> allPages = new ArrayList<>();
+            List<JsonObject> allPages = new ArrayList<>(totalPages);
             allPages.add(firstPage);
 
             if (totalPages > 1) {
-                List<CompletableFuture<JsonObject>> futures = new ArrayList<>();
+                List<CompletableFuture<JsonObject>> futures = new ArrayList<>(totalPages - 1);
                 for (int page = 1; page < totalPages; page++) {
                     final int p = page;
                     futures.add(CompletableFuture.supplyAsync(() -> fetchAuctionPage(p), executor));
@@ -188,11 +198,12 @@ public class AuctionFlipScanner {
                     if (auc.has("claimed") && auc.get("claimed").getAsBoolean()) continue;
 
                     long end = auc.has("end") ? auc.get("end").getAsLong() : 0L;
-                    if (end <= now + 15_000L) continue;
+                    if (end <= now + 10_000L) continue;
 
                     double price = auc.has("starting_bid") ? auc.get("starting_bid").getAsDouble() : 0.0;
                     if (price <= 0) continue;
 
+                    long start = auc.has("start") ? auc.get("start").getAsLong() : 0L;
                     String rawName = auc.has("item_name") ? auc.get("item_name").getAsString() : "";
                     String tier = auc.has("tier") ? auc.get("tier").getAsString() : "COMMON";
                     String auctionUuid = auc.has("uuid") ? auc.get("uuid").getAsString() : "";
@@ -206,7 +217,7 @@ public class AuctionFlipScanner {
 
                     String groupKey = normalized + "|" + tier;
                     groupedListings.computeIfAbsent(groupKey, k -> new ArrayList<>())
-                            .add(new BinListing(auctionUuid, auctioneerUuid, rawName, tier, price));
+                            .add(new BinListing(auctionUuid, auctioneerUuid, rawName, tier, price, start));
                 }
             }
 
@@ -223,7 +234,7 @@ public class AuctionFlipScanner {
 
                 if (announcedAuctionUuids.contains(lowest.auctionUuid())) continue;
 
-                // Anti-Manipulation: Zweitgünstigstes Angebot darf nicht extrem über dem drittgünstigsten liegen
+                // Anti-Manipulation: 2. Preis darf nicht extrem über dem 3. Preis liegen
                 if (second.price() > third.price() * 1.35) continue;
 
                 double targetSellPrice = Math.floor(second.price() * 0.99);
@@ -234,6 +245,7 @@ public class AuctionFlipScanner {
                 double roiPercent = (netProfit / lowest.price()) * 100.0;
 
                 if (netProfit >= minRequiredProfit && roiPercent >= MIN_ROI_PERCENT) {
+                    boolean freshlyListed = (now - lowest.startTimeMs()) <= 120_000L;
                     candidates.add(new FlipOpportunity(
                             lowest.auctionUuid(),
                             lowest.auctioneerUuid(),
@@ -243,12 +255,16 @@ public class AuctionFlipScanner {
                             targetSellPrice,
                             netProfit,
                             roiPercent,
-                            listings.size()
+                            listings.size(),
+                            freshlyListed
                     ));
                 }
             }
 
-            candidates.sort(Comparator.comparingDouble(FlipOpportunity::netProfit).reversed());
+            // Frische Snipes (< 2 Min. alt) + höchster Netto-Profit zuerst
+            candidates.sort(Comparator
+                    .comparing(FlipOpportunity::freshlyListed).reversed()
+                    .thenComparing(Comparator.comparingDouble(FlipOpportunity::netProfit).reversed()));
 
             if (candidates.isEmpty()) {
                 if (manualTrigger) {
@@ -262,22 +278,25 @@ public class AuctionFlipScanner {
                 return;
             }
 
-            int sentCount = 0;
-            for (FlipOpportunity opp : candidates) {
-                if (sentCount >= MAX_PROPOSALS_PER_SCAN) break;
+            int limit = Math.min(candidates.size(), MAX_PROPOSALS_PER_SCAN);
+            List<CompletableFuture<Void>> lookupFutures = new ArrayList<>(limit);
 
-                Optional<String> sellerNameOpt = resolvePlayerName(opp.auctioneerUuid());
-                if (sellerNameOpt.isEmpty()) continue;
+            for (int i = 0; i < limit; i++) {
+                final FlipOpportunity opp = candidates.get(i);
+                lookupFutures.add(CompletableFuture.runAsync(() -> {
+                    Optional<String> sellerNameOpt = resolvePlayerName(opp.auctioneerUuid());
+                    if (sellerNameOpt.isEmpty()) return;
 
-                String sellerName = sellerNameOpt.get();
-                announcedAuctionUuids.add(opp.auctionUuid());
-                totalFlipsFound++;
-                sentCount++;
-
-                sendFlipProposalToChat(opp, sellerName);
+                    if (announcedAuctionUuids.add(opp.auctionUuid())) {
+                        totalFlipsFound++;
+                        sendFlipProposalToChat(opp, sellerNameOpt.get());
+                    }
+                }, executor));
             }
 
-            if (announcedAuctionUuids.size() > 2_000) {
+            CompletableFuture.allOf(lookupFutures.toArray(new CompletableFuture[0])).join();
+
+            if (announcedAuctionUuids.size() > 2_500) {
                 announcedAuctionUuids.clear();
             }
 
@@ -310,7 +329,11 @@ public class AuctionFlipScanner {
                 .withClickEvent(new ClickEvent.RunCommand(command))
                 .withHoverEvent(new HoverEvent.ShowText(hoverText));
 
-        MutableComponent message = Component.literal("[Flip-Fund] ").withStyle(GOLD_BOLD)
+        MutableComponent prefix = opp.freshlyListed
+                ? Component.literal("[SNIPE] ").withStyle(GREEN_BOLD)
+                : Component.literal("[Flip-Fund] ").withStyle(GOLD_BOLD);
+
+        MutableComponent message = prefix
                 .append(Component.literal(opp.itemName).withStyle(WHITE))
                 .append(Component.literal(" | Kauf: ").withStyle(GRAY))
                 .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice)).withStyle(YELLOW))
@@ -328,7 +351,7 @@ public class AuctionFlipScanner {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(AUCTIONS_API_URL + page))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(8))
                     .header("User-Agent", "HypixelFlipperMod/1.0")
                     .GET()
                     .build();
@@ -353,7 +376,7 @@ public class AuctionFlipScanner {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(MOJANG_PROFILE_URL + cleanUuid))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(5))
                     .header("User-Agent", "HypixelFlipperMod/1.0")
                     .GET()
                     .build();
@@ -429,7 +452,8 @@ public class AuctionFlipScanner {
             String auctioneerUuid,
             String rawName,
             String tier,
-            double price
+            double price,
+            long startTimeMs
     ) {}
 
     private record FlipOpportunity(
@@ -441,6 +465,7 @@ public class AuctionFlipScanner {
             double targetSellPrice,
             double netProfit,
             double roiPercent,
-            int activeListings
+            int activeListings,
+            boolean freshlyListed
     ) {}
 }
