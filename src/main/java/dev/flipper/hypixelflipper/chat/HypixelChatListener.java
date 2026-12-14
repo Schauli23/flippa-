@@ -1,78 +1,91 @@
 package dev.flipper.hypixelflipper.chat;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.reflect.TypeToken;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
 import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase;
+import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase.ItemRecord;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.model.PriceStats;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
-import net.fabricmc.loader.api.FabricLoader;
+import dev.flipper.hypixelflipper.util.ModStoragePaths;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
-import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.text.NumberFormat;
-import java.util.ArrayDeque;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Deque;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class HypixelChatListener {
     private static final Logger LOGGER = LoggerFactory.getLogger("HypixelFlipper-Chat");
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final Path HISTORY_PATH = FabricLoader.getInstance()
-            .getConfigDir()
-            .resolve("hypixelflipper_history.json");
+
+    private static final Pattern PURCHASE_PATTERN = Pattern.compile(
+            "^You purchased (.+?) for ([0-9,]+(?:\\.[0-9]+)?) coins!$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern CLAIM_WON_PATTERN = Pattern.compile(
+            "^You claimed (.+?) from .+?'s auction!$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern COLLECT_SOLD_PATTERN = Pattern.compile(
+            "^You collected ([0-9,]+(?:\\.[0-9]+)?) coins from selling (.+?) to .+? in an auction!$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern BIN_STARTED_PATTERN = Pattern.compile(
+            "^(?:BIN )?Auction started for (.+?)!$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Set<String> REFORGE_PREFIXES = Set.of(
+            "ancient", "necrotic", "giant", "withered", "fabled", "spiritual", "precise",
+            "loving", "renowned", "submerged", "suspicious", "heroic", "legendary", "mythic",
+            "pure", "fierce", "sharp", "rapid", "unreal", "godly", "strong", "superior",
+            "wise", "heavy", "light", "titanic", "smart", "clean", "gentle", "odd", "fast",
+            "fair", "epic", "rich", "spicy", "hasty", "neat", "awkward", "deadly", "fine",
+            "grand", "bizarre", "itchy", "ominous", "pleasant", "pretty", "shiny", "simple",
+            "strange", "vivid", "zealous", "candied", "salty", "treacherous", "lucky", "stiff",
+            "dirty", "moil", "toil", "blessed", "bountiful", "magnetic", "fruitful", "fleet",
+            "stellar", "mithraic", "auspicious", "heated", "ambered", "jaded", "glistening",
+            "strengthened", "waxed", "fortified", "blooded", "bustling", "mossy", "festive"
+    );
 
     private static final Style GOLD_BOLD = Style.EMPTY.withColor(0xFFAA00).withBold(true);
     private static final Style GRAY = Style.EMPTY.withColor(0xAAAAAA);
     private static final Style AQUA = Style.EMPTY.withColor(0x55FFFF);
     private static final Style WHITE = Style.EMPTY.withColor(0xFFFFFF);
-    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
-    private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
     private static final Style YELLOW = Style.EMPTY.withColor(0xFFFF55);
-    private static final Style RED = Style.EMPTY.withColor(0xFF5555);
+    private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
     private static final Style RED_BOLD = Style.EMPTY.withColor(0xFF5555).withBold(true);
-
-    private static final Pattern BIN_BUY_PATTERN = Pattern.compile(
-            "^You purchased (.+?) for ([\\d,]+(?:\\.\\d+)?) coins!$"
-    );
-    private static final Pattern AUCTION_BID_PATTERN = Pattern.compile(
-            "^You placed a bid of ([\\d,]+(?:\\.\\d+)?) coins on (.+?)!$"
-    );
-    private static final Pattern AUCTION_CLAIM_ITEM_PATTERN = Pattern.compile(
-            "^You claimed (.+?) from .+?'s auction!$"
-    );
-    private static final Pattern AUCTION_SOLD_LIVE_PATTERN = Pattern.compile(
-            "^(?:\\[Auction\\] )?.+? bought (.+?) for ([\\d,]+(?:\\.\\d+)?) coins(?: CLICK|!)?$"
-    );
-    private static final Pattern AUCTION_COLLECT_COINS_PATTERN = Pattern.compile(
-            "^You collected ([\\d,]+(?:\\.\\d+)?) coins from selling (.+?) to .+? in an auction!$"
-    );
 
     private final FlipperConfig config;
     private final HypixelPriceService priceService;
     private final ItemIntelligenceDatabase database;
 
-    private final Deque<ActiveFlip> activeFlips = new ArrayDeque<>();
-    private final List<ActiveFlip> completedFlips = new ArrayList<>();
-    private ActiveFlip currentHighlightFlip = null;
-    private double sessionProfit = 0.0;
+    private final List<ActiveFlip> activeFlips = Collections.synchronizedList(new ArrayList<>());
+    private final List<ActiveFlip> flipHistory = Collections.synchronizedList(new ArrayList<>());
+
+    private volatile double sessionProfit = 0.0;
+    private volatile int completedFlipCount = 0;
+    private volatile int winningFlipCount = 0;
+    private volatile ActiveFlip lastKnownFlip = null;
 
     public HypixelChatListener(
             FlipperConfig config,
@@ -82,252 +95,262 @@ public class HypixelChatListener {
         this.config = config;
         this.priceService = priceService;
         this.database = database;
-        loadHistory();
     }
 
     public void onChatMessage(Component message) {
-        String plain = message.getString().replaceAll("§[0-9a-fk-orA-FK-OR]", "").trim();
-        if (plain.isEmpty()) return;
-
-        Matcher binBuy = BIN_BUY_PATTERN.matcher(plain);
-        if (binBuy.matches()) {
-            String itemName = binBuy.group(1).trim();
-            double buyPrice = parseCoins(binBuy.group(2));
-            registerPurchase(itemName, buyPrice, ActiveFlip.Status.OWNED);
+        if (message == null) {
+            return;
+        }
+        String rawText = message.getString();
+        if (rawText == null || rawText.isEmpty()) {
             return;
         }
 
-        Matcher bid = AUCTION_BID_PATTERN.matcher(plain);
-        if (bid.matches()) {
-            double bidAmount = parseCoins(bid.group(1));
-            String itemName = bid.group(2).trim();
-            registerPurchase(itemName, bidAmount, ActiveFlip.Status.BID_PLACED);
+        String cleanLine = stripFormatting(rawText).trim();
+        if (cleanLine.isEmpty()) {
             return;
         }
 
-        Matcher claimItem = AUCTION_CLAIM_ITEM_PATTERN.matcher(plain);
-        if (claimItem.matches()) {
-            String itemName = claimItem.group(1).trim();
-            String norm = HypixelPriceService.normalizeItemName(itemName);
-            for (ActiveFlip flip : activeFlips) {
-                if (flip.status == ActiveFlip.Status.BID_PLACED && flip.normalizedKey.equals(norm)) {
-                    flip.status = ActiveFlip.Status.OWNED;
-                    currentHighlightFlip = flip;
-                    saveHistory();
-                    break;
-                }
+        Matcher purchaseMatcher = PURCHASE_PATTERN.matcher(cleanLine);
+        if (purchaseMatcher.matches()) {
+            String itemName = purchaseMatcher.group(1).trim();
+            double buyPrice = parseCoinString(purchaseMatcher.group(2));
+            if (buyPrice > 0) {
+                handleItemBought(itemName, buyPrice);
             }
             return;
         }
 
-        Matcher liveSold = AUCTION_SOLD_LIVE_PATTERN.matcher(plain);
-        if (liveSold.matches()) {
-            String itemName = liveSold.group(1).trim();
-            double sellPrice = parseCoins(liveSold.group(2));
-            registerSale(itemName, sellPrice);
+        Matcher soldMatcher = COLLECT_SOLD_PATTERN.matcher(cleanLine);
+        if (soldMatcher.matches()) {
+            double collectedCoins = parseCoinString(soldMatcher.group(1));
+            String itemName = soldMatcher.group(2).trim();
+            if (collectedCoins > 0) {
+                handleItemSold(itemName, collectedCoins);
+            }
             return;
         }
 
-        Matcher collectCoins = AUCTION_COLLECT_COINS_PATTERN.matcher(plain);
-        if (collectCoins.matches()) {
-            double sellPrice = parseCoins(collectCoins.group(1));
-            String itemName = collectCoins.group(2).trim();
-            registerSale(itemName, sellPrice);
+        Matcher startedMatcher = BIN_STARTED_PATTERN.matcher(cleanLine);
+        if (startedMatcher.matches()) {
+            String itemName = startedMatcher.group(1).trim();
+            handleAuctionStarted(itemName);
+            return;
+        }
+
+        Matcher claimMatcher = CLAIM_WON_PATTERN.matcher(cleanLine);
+        if (claimMatcher.matches()) {
+            String itemName = claimMatcher.group(1).trim();
+            LOGGER.debug("Gewonnene Auktion geclaimt: {}", itemName);
         }
     }
 
-    private void registerPurchase(String itemName, double buyPrice, ActiveFlip.Status initialStatus) {
-        String normalized = HypixelPriceService.normalizeItemName(itemName);
-        Optional<PriceStats> statsOpt = priceService.getPriceStats(itemName);
-        double expectedSell = statsOpt.map(PriceStats::medianPrice).orElse(0.0);
+    private void handleItemBought(String rawItemName, double buyPrice) {
+        String cleanDisplay = cleanItemDisplayName(rawItemName);
+        String comparableKey = resolveComparableKey(cleanDisplay);
+        double expectedSellPrice = estimateExpectedSellPrice(cleanDisplay, comparableKey, buyPrice);
 
-        if (initialStatus == ActiveFlip.Status.BID_PLACED) {
-            for (ActiveFlip existing : activeFlips) {
-                if (existing.status == ActiveFlip.Status.BID_PLACED && existing.normalizedKey.equals(normalized)) {
-                    existing.buyPrice = buyPrice;
-                    existing.expectedSellPrice = expectedSell;
-                    currentHighlightFlip = existing;
-                    saveHistory();
-                    return;
-                }
-            }
-        }
+        ActiveFlip flip = new ActiveFlip(cleanDisplay, buyPrice, expectedSellPrice);
+        activeFlips.add(flip);
+        flipHistory.add(flip);
+        lastKnownFlip = flip;
 
-        ActiveFlip flip = new ActiveFlip(itemName, normalized, buyPrice, expectedSell, initialStatus);
-        activeFlips.addLast(flip);
-        currentHighlightFlip = flip;
-        saveHistory();
+        database.recordUserPurchase(cleanDisplay, comparableKey, buyPrice, expectedSellPrice);
 
-        database.recordUserPurchase(itemName, normalized, buyPrice, expectedSell);
-
-        if (config.chatNotificationsEnabled && expectedSell > 0) {
-            double estProfit = flip.getEstimatedNetProfit(config.auctionTaxRate);
-            Style profitStyle = estProfit >= config.minProfitCoins
-                    ? GREEN
-                    : (estProfit >= 0 ? YELLOW : RED);
-
-            MutableComponent line = Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                    .append(Component.literal("Kauf: ").withStyle(GRAY))
-                    .append(Component.literal(itemName).withStyle(AQUA))
-                    .append(Component.literal(" (" + formatCoins(buyPrice) + ") | Ziel-Median: ").withStyle(GRAY))
-                    .append(Component.literal(formatCoins(expectedSell)).withStyle(WHITE))
-                    .append(Component.literal(" | Est. Profit: ").withStyle(GRAY))
-                    .append(Component.literal(formatSignedCoins(estProfit)).withStyle(profitStyle));
-
-            sendClientMessage(line);
+        if (config.chatNotificationsEnabled) {
+            double estNet = flip.getEstimatedNetProfit(config.auctionTaxRate);
+            sendClientMessage(
+                    Component.literal("[Flipper Kauf] ").withStyle(GOLD_BOLD)
+                            .append(Component.literal(cleanDisplay).withStyle(WHITE))
+                            .append(Component.literal(" | Kauf: ").withStyle(GRAY))
+                            .append(Component.literal(formatCoins(buyPrice)).withStyle(YELLOW))
+                            .append(Component.literal(" | KI-Ziel: ").withStyle(GRAY))
+                            .append(Component.literal(formatCoins(expectedSellPrice)).withStyle(AQUA))
+                            .append(Component.literal(" (").withStyle(GRAY))
+                            .append(Component.literal(formatSignedCoins(estNet)).withStyle(estNet >= 0 ? GREEN_BOLD : RED_BOLD))
+                            .append(Component.literal(")").withStyle(GRAY))
+            );
         }
     }
 
-    private void registerSale(String itemName, double sellPrice) {
-        String normalized = HypixelPriceService.normalizeItemName(itemName);
-        ActiveFlip matched = null;
+    private void handleAuctionStarted(String rawItemName) {
+        String cleanDisplay = cleanItemDisplayName(rawItemName);
+        ActiveFlip matching = findMatchingActiveFlip(cleanDisplay);
+        if (matching != null && config.chatNotificationsEnabled) {
+            sendClientMessage(
+                    Component.literal("[Flipper Relist] ").withStyle(GOLD_BOLD)
+                            .append(Component.literal(cleanDisplay).withStyle(AQUA))
+                            .append(Component.literal(" gelistet (Kaufpreis war " + formatCoins(matching.buyPrice) + ").")
+                                    .withStyle(GRAY))
+            );
+        }
+    }
 
-        for (ActiveFlip candidate : activeFlips) {
-            if (candidate.normalizedKey.equals(normalized)) {
-                matched = candidate;
-                break;
-            }
+    private void handleItemSold(String rawItemName, double collectedCoins) {
+        String cleanDisplay = cleanItemDisplayName(rawItemName);
+        String comparableKey = resolveComparableKey(cleanDisplay);
+        long now = System.currentTimeMillis();
+
+        ActiveFlip matchedFlip = removeMatchingActiveFlip(cleanDisplay);
+        double buyPrice;
+        double expectedSellPrice;
+        long holdDurationMs;
+
+        if (matchedFlip != null) {
+            buyPrice = matchedFlip.buyPrice;
+            expectedSellPrice = matchedFlip.expectedSellPrice;
+            holdDurationMs = Math.max(0L, now - matchedFlip.buyTimestampMs);
+            matchedFlip.markSold(collectedCoins);
+            lastKnownFlip = matchedFlip;
+        } else {
+            Optional<ItemRecord> dbRec = database.getRecord(comparableKey);
+            double refVal = dbRec.map(r -> r.emaMarketMedian > 0 ? r.emaMarketMedian : collectedCoins).orElse(collectedCoins);
+            buyPrice = refVal;
+            expectedSellPrice = collectedCoins;
+            holdDurationMs = 0L;
+
+            ActiveFlip synthetic = new ActiveFlip(cleanDisplay, buyPrice, expectedSellPrice);
+            synthetic.markSold(collectedCoins);
+            flipHistory.add(synthetic);
+            lastKnownFlip = synthetic;
         }
 
-        if (matched == null) {
-            return;
+        double netProfit = collectedCoins - buyPrice;
+        sessionProfit += netProfit;
+        completedFlipCount++;
+        if (netProfit > 0) {
+            winningFlipCount++;
         }
 
-        activeFlips.remove(matched);
-        matched.completeSale(sellPrice, config.auctionTaxRate);
-        completedFlips.add(matched);
-        sessionProfit += matched.netProfit;
-        currentHighlightFlip = matched;
-        saveHistory();
-
-        long holdDurationMs = Math.max(0L, matched.soldAtEpochMs - matched.boughtAtEpochMs);
         database.recordUserSale(
-                matched.itemName,
-                matched.normalizedKey,
-                matched.buyPrice,
-                matched.expectedSellPrice,
-                sellPrice,
-                matched.netProfit,
+                cleanDisplay,
+                comparableKey,
+                buyPrice,
+                expectedSellPrice,
+                collectedCoins,
+                netProfit,
                 holdDurationMs
         );
 
         if (config.chatNotificationsEnabled) {
-            Style resultStyle = matched.netProfit >= 0 ? GREEN_BOLD : RED_BOLD;
-            MutableComponent line = Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                    .append(Component.literal("Verkauft: ").withStyle(GRAY))
-                    .append(Component.literal(matched.itemName).withStyle(AQUA))
-                    .append(Component.literal(" für " + formatCoins(sellPrice) + " | Netto: ").withStyle(GRAY))
-                    .append(Component.literal(formatSignedCoins(matched.netProfit)).withStyle(resultStyle))
-                    .append(Component.literal(" [KI lernt]").withStyle(AQUA));
-
-            sendClientMessage(line);
+            double roiPercent = buyPrice > 0 ? (netProfit / buyPrice) * 100.0 : 0.0;
+            sendClientMessage(
+                    Component.literal("[Flipper Verkauf] ").withStyle(GOLD_BOLD)
+                            .append(Component.literal(cleanDisplay).withStyle(WHITE))
+                            .append(Component.literal(" | Erlös: ").withStyle(GRAY))
+                            .append(Component.literal(formatCoins(collectedCoins)).withStyle(YELLOW))
+                            .append(Component.literal(" | Netto: ").withStyle(GRAY))
+                            .append(Component.literal(formatSignedCoins(netProfit)
+                                            + String.format(Locale.US, " (%.1f%%)", roiPercent))
+                                    .withStyle(netProfit >= 0 ? GREEN_BOLD : RED_BOLD))
+            );
         }
+    }
+
+    private double estimateExpectedSellPrice(String cleanDisplay, String comparableKey, double buyPrice) {
+        Optional<ItemRecord> dbOpt = database.getRecord(comparableKey);
+        if (dbOpt.isPresent()) {
+            ItemRecord rec = dbOpt.get();
+            double ref = rec.emaVerifiedSalePrice > 0 ? rec.emaVerifiedSalePrice : rec.emaMarketMedian;
+            if (ref > buyPrice) {
+                return Math.floor(ref * 0.97 * rec.realizationFactor);
+            }
+        }
+
+        Optional<PriceStats> statsOpt = priceService.getPriceStats(cleanDisplay);
+        if (statsOpt.isPresent() && statsOpt.get().medianPrice() > buyPrice) {
+            return Math.floor(statsOpt.get().medianPrice() * 0.97);
+        }
+
+        return Math.floor(buyPrice * 1.12);
+    }
+
+    private String resolveComparableKey(String cleanDisplay) {
+        String baseName = stripReforgePrefix(cleanDisplay);
+        String upperBase = baseName.toUpperCase(Locale.ROOT);
+        String candidateKey = upperBase + "|NONE";
+        if (database.getRecord(candidateKey).isPresent()) {
+            return candidateKey;
+        }
+        return baseName;
+    }
+
+    private ActiveFlip findMatchingActiveFlip(String cleanDisplay) {
+        String targetBase = stripReforgePrefix(cleanDisplay).toLowerCase(Locale.ROOT);
+        synchronized (activeFlips) {
+            for (ActiveFlip flip : activeFlips) {
+                String flipBase = stripReforgePrefix(flip.itemName).toLowerCase(Locale.ROOT);
+                if (flipBase.equals(targetBase) || flipBase.contains(targetBase) || targetBase.contains(flipBase)) {
+                    return flip;
+                }
+            }
+        }
+        return null;
+    }
+
+    private ActiveFlip removeMatchingActiveFlip(String cleanDisplay) {
+        String targetBase = stripReforgePrefix(cleanDisplay).toLowerCase(Locale.ROOT);
+        synchronized (activeFlips) {
+            for (int i = 0; i < activeFlips.size(); i++) {
+                ActiveFlip flip = activeFlips.get(i);
+                String flipBase = stripReforgePrefix(flip.itemName).toLowerCase(Locale.ROOT);
+                if (flipBase.equals(targetBase) || flipBase.contains(targetBase) || targetBase.contains(flipBase)) {
+                    return activeFlips.remove(i);
+                }
+            }
+        }
+        return null;
+    }
+
+    public Path exportToCsv() throws IOException {
+        Path exportDir = ModStoragePaths.getCsvExportDir();
+        Files.createDirectories(exportDir);
+
+        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
+        Path csvPath = exportDir.resolve("hypixelflipper_flips_" + stamp + ".csv");
+
+        DateTimeFormatter timeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                .withZone(ZoneId.systemDefault());
+
+        List<ActiveFlip> snapshot;
+        synchronized (flipHistory) {
+            snapshot = new ArrayList<>(flipHistory);
+        }
+
+        try (BufferedWriter writer = Files.newBufferedWriter(csvPath, StandardCharsets.UTF_8)) {
+            writer.write("Zeitpunkt,Item,Status,Kaufpreis,Zielpreis,Verkaufspreis,NettoProfit");
+            writer.newLine();
+
+            for (ActiveFlip flip : snapshot) {
+                String timeStr = timeFmt.format(Instant.ofEpochMilli(flip.buyTimestampMs));
+                String escapedName = "\"" + flip.itemName.replace("\"", "\"\"") + "\"";
+                double net = flip.status == ActiveFlip.Status.SOLD
+                        ? flip.netProfit
+                        : flip.getEstimatedNetProfit(config.auctionTaxRate);
+
+                writer.write(String.format(Locale.US,
+                        "%s,%s,%s,%.2f,%.2f,%.2f,%.2f",
+                        timeStr,
+                        escapedName,
+                        flip.status.name(),
+                        flip.buyPrice,
+                        flip.expectedSellPrice,
+                        flip.actualSellPrice,
+                        net));
+                writer.newLine();
+            }
+        }
+
+        return csvPath;
     }
 
     public void resetSession() {
         activeFlips.clear();
-        completedFlips.clear();
-        currentHighlightFlip = null;
+        flipHistory.clear();
         sessionProfit = 0.0;
-        saveHistory();
-    }
-
-    public Path exportToCsv() throws IOException {
-        Path exportFile = FabricLoader.getInstance()
-                .getGameDir()
-                .resolve("flipper_export_" + System.currentTimeMillis() + ".csv");
-
-        List<String> lines = new ArrayList<>();
-        lines.add("Status;Item;Kaufpreis;ErwarteterZielpreis;Verkaufspreis;Steuer;NettoProfit;KaufZeitstempelMs;VerkaufZeitstempelMs");
-
-        for (ActiveFlip f : completedFlips) {
-            lines.add(String.format(Locale.US, "%s;\"%s\";%.2f;%.2f;%.2f;%.2f;%.2f;%d;%d",
-                    f.status, f.itemName.replace("\"", "'"), f.buyPrice, f.expectedSellPrice,
-                    f.actualSellPrice, f.taxPaid, f.netProfit, f.boughtAtEpochMs, f.soldAtEpochMs));
-        }
-        for (ActiveFlip f : activeFlips) {
-            lines.add(String.format(Locale.US, "%s;\"%s\";%.2f;%.2f;0.00;0.00;%.2f;%d;0",
-                    f.status, f.itemName.replace("\"", "'"), f.buyPrice, f.expectedSellPrice,
-                    f.getEstimatedNetProfit(config.auctionTaxRate), f.boughtAtEpochMs));
-        }
-
-        Files.write(exportFile, lines);
-        return exportFile;
-    }
-
-    private void saveHistory() {
-        try {
-            Files.createDirectories(HISTORY_PATH.getParent());
-            HistorySnapshot snapshot = new HistorySnapshot(
-                    sessionProfit,
-                    new ArrayList<>(activeFlips),
-                    new ArrayList<>(completedFlips)
-            );
-            try (Writer writer = Files.newBufferedWriter(HISTORY_PATH)) {
-                GSON.toJson(snapshot, writer);
-            }
-        } catch (IOException e) {
-            LOGGER.warn("Konnte Flip-Historie nicht speichern: {}", e.getMessage());
-        }
-    }
-
-    private void loadHistory() {
-        if (!Files.exists(HISTORY_PATH)) return;
-        try (Reader reader = Files.newBufferedReader(HISTORY_PATH)) {
-            Type type = new TypeToken<HistorySnapshot>() {}.getType();
-            HistorySnapshot snapshot = GSON.fromJson(reader, type);
-            if (snapshot != null) {
-                this.sessionProfit = snapshot.sessionProfit;
-                if (snapshot.activeFlips != null) {
-                    this.activeFlips.addAll(snapshot.activeFlips);
-                }
-                if (snapshot.completedFlips != null) {
-                    this.completedFlips.addAll(snapshot.completedFlips);
-                }
-                if (!this.activeFlips.isEmpty()) {
-                    this.currentHighlightFlip = this.activeFlips.peekLast();
-                } else if (!this.completedFlips.isEmpty()) {
-                    this.currentHighlightFlip = this.completedFlips.getLast();
-                }
-            }
-        } catch (Exception e) {
-            LOGGER.warn("Konnte gespeicherte Flip-Historie nicht laden: {}", e.getMessage());
-        }
-    }
-
-    public static void sendClientMessage(Component component) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null) {
-            mc.player.sendSystemMessage(component);
-        }
-    }
-
-    public static double parseCoins(String rawNumber) {
-        try {
-            return Double.parseDouble(rawNumber.replace(",", "").trim());
-        } catch (NumberFormatException e) {
-            return 0.0;
-        }
-    }
-
-    public static String formatCoins(double value) {
-        double abs = Math.abs(value);
-        String sign = value < 0 ? "-" : "";
-        if (abs >= 1_000_000_000.0) {
-            return String.format(Locale.US, "%s%.2fB", sign, abs / 1_000_000_000.0);
-        } else if (abs >= 1_000_000.0) {
-            return String.format(Locale.US, "%s%.2fM", sign, abs / 1_000_000.0);
-        } else if (abs >= 1_000.0) {
-            return String.format(Locale.US, "%s%.1fk", sign, abs / 1_000.0);
-        }
-        NumberFormat nf = NumberFormat.getNumberInstance(Locale.US);
-        nf.setMaximumFractionDigits(0);
-        return sign + nf.format(Math.round(abs));
-    }
-
-    public static String formatSignedCoins(double value) {
-        String formatted = formatCoins(value);
-        return value > 0 ? "+" + formatted : formatted;
+        completedFlipCount = 0;
+        winningFlipCount = 0;
+        lastKnownFlip = null;
     }
 
     public double getSessionProfit() {
@@ -335,7 +358,7 @@ public class HypixelChatListener {
     }
 
     public int getCompletedFlipCount() {
-        return completedFlips.size();
+        return completedFlipCount;
     }
 
     public int getActiveFlipCount() {
@@ -343,21 +366,100 @@ public class HypixelChatListener {
     }
 
     public double getWinRatePercent() {
-        if (completedFlips.isEmpty()) return 0.0;
-        long wins = completedFlips.stream().filter(f -> f.netProfit > 0).count();
-        return (wins * 100.0) / completedFlips.size();
+        if (completedFlipCount <= 0) {
+            return 0.0;
+        }
+        return (winningFlipCount * 100.0) / completedFlipCount;
     }
 
     public Optional<ActiveFlip> getCurrentFlip() {
         if (!activeFlips.isEmpty()) {
-            return Optional.of(activeFlips.peekLast());
+            synchronized (activeFlips) {
+                if (!activeFlips.isEmpty()) {
+                    return Optional.of(activeFlips.getLast());
+                }
+            }
         }
-        return Optional.ofNullable(currentHighlightFlip);
+        return Optional.ofNullable(lastKnownFlip);
     }
 
-    private record HistorySnapshot(
-            double sessionProfit,
-            List<ActiveFlip> activeFlips,
-            List<ActiveFlip> completedFlips
-    ) {}
+    public List<ActiveFlip> getFlipHistory() {
+        synchronized (flipHistory) {
+            return new ArrayList<>(flipHistory);
+        }
+    }
+
+    public static void sendClientMessage(Component message) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || message == null) {
+            return;
+        }
+        Runnable sendTask = () -> {
+            if (mc.gui != null && mc.gui.getChat() != null) {
+                mc.gui.getChat().addMessage(message);
+            } else if (mc.player != null) {
+                mc.player.displayClientMessage(message, false);
+            }
+        };
+        if (mc.isSameThread()) {
+            sendTask.run();
+        } else {
+            mc.execute(sendTask);
+        }
+    }
+
+    public static String formatCoins(double coins) {
+        double abs = Math.abs(coins);
+        if (abs >= 1_000_000_000.0) {
+            return String.format(Locale.US, "%.2fB", coins / 1_000_000_000.0);
+        }
+        if (abs >= 1_000_000.0) {
+            return String.format(Locale.US, "%.2fM", coins / 1_000_000.0);
+        }
+        if (abs >= 1_000.0) {
+            return String.format(Locale.US, "%.1fK", coins / 1_000.0);
+        }
+        return String.format(Locale.US, "%.0f", coins);
+    }
+
+    public static String formatSignedCoins(double coins) {
+        String formatted = formatCoins(Math.abs(coins));
+        if (coins > 0.0001) {
+            return "+" + formatted;
+        }
+        if (coins < -0.0001) {
+            return "-" + formatted;
+        }
+        return "0";
+    }
+
+    private static double parseCoinString(String rawCoins) {
+        if (rawCoins == null || rawCoins.isEmpty()) {
+            return 0.0;
+        }
+        try {
+            return Double.parseDouble(rawCoins.replace(",", "").trim());
+        } catch (NumberFormatException e) {
+            return 0.0;
+        }
+    }
+
+    private static String cleanItemDisplayName(String rawName) {
+        return stripFormatting(rawName)
+                .replaceAll("[✪➊➋➌➍➎✦⚚◆◇❖]", "")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static String stripReforgePrefix(String cleanName) {
+        String[] words = cleanName.split("\\s+");
+        if (words.length > 1 && REFORGE_PREFIXES.contains(words[0].toLowerCase(Locale.ROOT))) {
+            return cleanName.substring(words[0].length()).trim();
+        }
+        return cleanName;
+    }
+
+    private static String stripFormatting(String s) {
+        return s == null ? "" : s.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
+    }
 }
