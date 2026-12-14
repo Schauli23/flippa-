@@ -44,33 +44,33 @@ public class HypixelFlipperClient implements ClientModInitializer {
         ItemIntelligenceDatabase database = new ItemIntelligenceDatabase();
         HypixelPriceService priceService = new HypixelPriceService(config);
         CoflnetTrainingService coflnetTrainer = new CoflnetTrainingService(database);
+        coflnetTrainer.attachPriceService(priceService);
+
         HypixelChatListener chatListener = new HypixelChatListener(config, priceService, database);
         AuctionFlipScanner flipScanner = new AuctionFlipScanner(config, priceService, database);
         FlipHudRenderer hudRenderer = new FlipHudRenderer(config, chatListener, priceService);
 
-        // Live-Verkäufe aus Hypixel auctions_ended direkt in die KI-Datenbank einspeisen
         priceService.registerEndedSaleListener((skyblockId, displayName, salePrice, timestampMs) ->
                 feedVerifiedSaleToDatabase(database, skyblockId, displayName, salePrice)
         );
 
-        // 24/7 Über-Nacht-Koordinator: Stößt Coflnet-Training & Auto-Save dauerhaft im Hintergrund an
         ScheduledExecutorService overnightCoordinator = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "HypixelFlipper-OvernightTrainer");
+            Thread t = new Thread(r, "HypixelFlipper-OvernightWatchdog");
             t.setDaemon(true);
             return t;
         });
 
-        // Alle 8 Minuten Coflnet-Historientraining anstoßen (läuft parallel zu SkyAH, Moulberry & auctions_ended)
+        // Watchdog: Falls das Training jemals pausiert wurde, nach spätestens 2 Minuten automatisch fortsetzen
         overnightCoordinator.scheduleAtFixedRate(() -> {
-            if (priceService.isOvernightAutoLearningActive()) {
-                triggerCoflnetTrainingSafely(coflnetTrainer);
+            if (priceService.isOvernightAutoLearningActive() && !coflnetTrainer.isTraining()) {
+                coflnetTrainer.startTrainingAsync();
             }
-        }, 15L, 480L, TimeUnit.SECONDS);
+        }, 10L, 120L, TimeUnit.SECONDS);
 
         // Alle 5 Minuten gesamten KI-Lernstand automatisch auf die Festplatte sichern
         overnightCoordinator.scheduleAtFixedRate(() -> {
             try {
-                database.saveNow();
+                coflnetTrainer.persistProgress();
                 priceService.saveDiskCacheAsync();
             } catch (Exception e) {
                 LOGGER.debug("Fehler beim Über-Nacht-AutoSave: {}", e.getMessage());
@@ -140,36 +140,11 @@ public class HypixelFlipperClient implements ClientModInitializer {
         });
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            coflnetTrainer.stopTraining();
+            coflnetTrainer.persistProgress();
             overnightCoordinator.shutdownNow();
-            database.saveNow();
             priceService.saveDiskCacheAsync();
         });
-    }
-
-    private static void triggerCoflnetTrainingSafely(CoflnetTrainingService trainer) {
-        if (trainer == null) return;
-        try {
-            for (Method m : trainer.getClass().getMethods()) {
-                if (m.getName().equals("isTraining") && m.getParameterCount() == 0 && m.getReturnType() == boolean.class) {
-                    boolean running = (boolean) m.invoke(trainer);
-                    if (running) {
-                        return;
-                    }
-                }
-            }
-            String[] candidateMethods = {"startTrainingAsync", "runTrainingAsync", "trainAllAsync", "startBackgroundTraining"};
-            for (String name : candidateMethods) {
-                for (Method m : trainer.getClass().getMethods()) {
-                    if (m.getName().equals(name) && m.getParameterCount() == 0) {
-                        m.invoke(trainer);
-                        LOGGER.info("Über-Nacht-Training via CoflnetTrainingService.{}() gestartet.", name);
-                        return;
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOGGER.debug("Konnte CoflnetTrainingService nicht automatisch anstoßen: {}", e.getMessage());
-        }
     }
 
     private static void feedVerifiedSaleToDatabase(
