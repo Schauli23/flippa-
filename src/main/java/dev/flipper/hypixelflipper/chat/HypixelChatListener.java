@@ -276,8 +276,8 @@ public class HypixelChatListener {
 
     public static void sendClientMessage(Component component) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null && mc.gui != null && mc.gui.hud != null && mc.gui.hud.getChat() != null) {
-            mc.gui.hud.getChat().addClientSystemMessage(component);
+        if (mc.player != null) {
+            mc.player.sendSystemMessage(component);
         }
     }
 
