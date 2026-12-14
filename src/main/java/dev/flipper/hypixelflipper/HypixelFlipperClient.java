@@ -14,17 +14,20 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
-import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class HypixelFlipperClient implements ClientModInitializer {
     public static final String MOD_ID = "hypixelflipper";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    private static final Style GOLD_BOLD = Style.EMPTY.withColor(0xFFAA00).withBold(true);
+    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
+    private static final Style GRAY = Style.EMPTY.withColor(0xAAAAAA);
 
     private static final KeyMapping.Category KEY_CATEGORY =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
@@ -41,7 +44,7 @@ public class HypixelFlipperClient implements ClientModInitializer {
         KeyMapping toggleHudKey = KeyMappingHelper.registerKeyBinding(new KeyMapping(
                 "key.hypixelflipper.toggle_hud",
                 InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                InputConstants.KEY_H,
                 KEY_CATEGORY
         ));
 
@@ -50,9 +53,9 @@ public class HypixelFlipperClient implements ClientModInitializer {
                 config.hudEnabled = !config.hudEnabled;
                 config.save();
                 HypixelChatListener.sendClientMessage(
-                        Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                                 .append(Component.literal(config.hudEnabled ? "HUD eingeblendet." : "HUD ausgeblendet.")
-                                        .withStyle(config.hudEnabled ? ChatFormatting.GREEN : ChatFormatting.GRAY))
+                                        .withStyle(config.hudEnabled ? GREEN : GRAY))
                 );
             }
         });
