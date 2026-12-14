@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
+import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.model.PriceStats;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
@@ -66,15 +67,21 @@ public class HypixelChatListener {
 
     private final FlipperConfig config;
     private final HypixelPriceService priceService;
+    private final ItemIntelligenceDatabase database;
 
     private final Deque<ActiveFlip> activeFlips = new ArrayDeque<>();
     private final List<ActiveFlip> completedFlips = new ArrayList<>();
     private ActiveFlip currentHighlightFlip = null;
     private double sessionProfit = 0.0;
 
-    public HypixelChatListener(FlipperConfig config, HypixelPriceService priceService) {
+    public HypixelChatListener(
+            FlipperConfig config,
+            HypixelPriceService priceService,
+            ItemIntelligenceDatabase database
+    ) {
         this.config = config;
         this.priceService = priceService;
+        this.database = database;
         loadHistory();
     }
 
@@ -151,6 +158,8 @@ public class HypixelChatListener {
         currentHighlightFlip = flip;
         saveHistory();
 
+        database.recordUserPurchase(itemName, normalized, buyPrice, expectedSell);
+
         if (config.chatNotificationsEnabled && expectedSell > 0) {
             double estProfit = flip.getEstimatedNetProfit(config.auctionTaxRate);
             Style profitStyle = estProfit >= config.minProfitCoins
@@ -191,13 +200,25 @@ public class HypixelChatListener {
         currentHighlightFlip = matched;
         saveHistory();
 
+        long holdDurationMs = Math.max(0L, matched.soldAtEpochMs - matched.boughtAtEpochMs);
+        database.recordUserSale(
+                matched.itemName,
+                matched.normalizedKey,
+                matched.buyPrice,
+                matched.expectedSellPrice,
+                sellPrice,
+                matched.netProfit,
+                holdDurationMs
+        );
+
         if (config.chatNotificationsEnabled) {
             Style resultStyle = matched.netProfit >= 0 ? GREEN_BOLD : RED_BOLD;
             MutableComponent line = Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                     .append(Component.literal("Verkauft: ").withStyle(GRAY))
                     .append(Component.literal(matched.itemName).withStyle(AQUA))
-                    .append(Component.literal(" für " + formatCoins(sellPrice) + " | Netto-Ergebnis: ").withStyle(GRAY))
-                    .append(Component.literal(formatSignedCoins(matched.netProfit)).withStyle(resultStyle));
+                    .append(Component.literal(" für " + formatCoins(sellPrice) + " | Netto: ").withStyle(GRAY))
+                    .append(Component.literal(formatSignedCoins(matched.netProfit)).withStyle(resultStyle))
+                    .append(Component.literal(" [KI lernt]").withStyle(AQUA));
 
             sendClientMessage(line);
         }
