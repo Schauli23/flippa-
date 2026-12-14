@@ -105,7 +105,6 @@ public class HypixelPriceService {
 
         loadDiskCacheAsync();
 
-        // 1. Alle 5 Bulk-Datenbanken sofort & regelmäßig zeitgleich abrufen
         long bulkIntervalSec = Math.max(120L, config.cacheTtlSeconds * 3L);
         this.backgroundScheduler.scheduleAtFixedRate(
                 this::refreshExternalDatabasesAsync,
@@ -114,7 +113,6 @@ public class HypixelPriceService {
                 TimeUnit.SECONDS
         );
 
-        // 2. Hypixel abgeschlossene Live-Auktionen (auctions_ended) alle 60s parallel abrufen
         this.backgroundScheduler.scheduleAtFixedRate(
                 this::pollHypixelEndedAuctionsAsync,
                 5L,
@@ -122,7 +120,6 @@ public class HypixelPriceService {
                 TimeUnit.SECONDS
         );
 
-        // 3. Über-Nacht-Crawler: Lädt kontinuierlich 4 SkyCoflnet-Items gleichzeitig (7d-Analyse + BIN)
         this.backgroundScheduler.scheduleAtFixedRate(
                 this::runOvernightSkyCoflBatchAsync,
                 12L,
@@ -137,6 +134,31 @@ public class HypixelPriceService {
         }
     }
 
+    public void ingestCoflnetData(
+            String skyblockId,
+            double median7d,
+            double lowestBin,
+            double dailySales,
+            double volatility
+    ) {
+        if (skyblockId == null || skyblockId.isEmpty()) {
+            return;
+        }
+        if (median7d <= 0 && lowestBin <= 0) {
+            return;
+        }
+        String normId = skyblockId.toUpperCase(Locale.ROOT).trim();
+        ExternalItemCacheEntry entry = externalMarketCache.computeIfAbsent(normId, ExternalItemCacheEntry::new);
+        synchronized (entry) {
+            if (median7d > 0) entry.skyCofl7dMedian = median7d;
+            if (lowestBin > 0) entry.skyCoflLowestBin = lowestBin;
+            if (dailySales > 0) entry.skyCoflDailySales = dailySales;
+            if (volatility > 0) entry.skyCoflVolatility = volatility;
+            entry.skyCoflUpdatedMs = System.currentTimeMillis();
+        }
+        skyCoflLastQueriedMs.put(normId, System.currentTimeMillis());
+    }
+
     public void forceRefreshAsync() {
         refreshExternalDatabasesAsync();
         pollHypixelEndedAuctionsAsync();
@@ -147,7 +169,6 @@ public class HypixelPriceService {
             return;
         }
 
-        // Alle 5 externen Datenbanken zeitgleich (parallel) anstoßen
         CompletableFuture<Void> skyAhFuture = fetchJsonAsync(SKYAH_PRICES_URL)
                 .thenAcceptAsync(this::ingestSkyAhPricesPayload, parallelFetchPool);
 
@@ -178,10 +199,6 @@ public class HypixelPriceService {
                 });
     }
 
-    /**
-     * Ruft die offiziellen abgeschlossenen Hypixel-Auktionen (auctions_ended) ab,
-     * dekodiert die NBT-Item-IDs und trainiert die KI kontinuierlich mit echten Verkäufen.
-     */
     public void pollHypixelEndedAuctionsAsync() {
         if (!overnightAutoLearning.get()) {
             return;
@@ -236,7 +253,6 @@ public class HypixelPriceService {
                 if (entry.liveEndedSaleEma <= 0) {
                     entry.liveEndedSaleEma = price;
                 } else {
-                    // Glättung gegen Ausreißer, reagiert aber schnell auf echte Preisbewegungen
                     double ratio = price / entry.liveEndedSaleEma;
                     if (ratio >= 0.35 && ratio <= 2.85) {
                         entry.liveEndedSaleEma = (0.25 * price) + (0.75 * entry.liveEndedSaleEma);
@@ -270,10 +286,6 @@ public class HypixelPriceService {
         }
     }
 
-    /**
-     * Lädt über Nacht kontinuierlich 4 Items gleichzeitig von SkyCoflnet (Analysis + BIN parallel),
-     * priorisiert nach Live-Aktivität, Handelsvolumen und Alter der Daten.
-     */
     private void runOvernightSkyCoflBatchAsync() {
         if (!overnightAutoLearning.get() || externalMarketCache.isEmpty()) {
             return;
@@ -297,7 +309,6 @@ public class HypixelPriceService {
         long now = System.currentTimeMillis();
         long minCooldownMs = 20L * 60_000L;
 
-        // 1. Zuerst frisch gehandelte Items aus auctions_ended priorisieren
         while (selected.size() < batchSize && !prioritySkyCoflQueue.isEmpty()) {
             String candidate = prioritySkyCoflQueue.poll();
             if (candidate == null) break;
@@ -311,7 +322,6 @@ public class HypixelPriceService {
             return selected;
         }
 
-        // 2. Danach Items mit hohem Tagesvolumen, die noch keine oder alte 7d-Daten haben
         List<ExternalItemCacheEntry> candidates = new ArrayList<>(externalMarketCache.values());
         candidates.sort(Comparator
                 .comparingLong((ExternalItemCacheEntry e) -> e.skyCoflUpdatedMs == 0L ? 0L : e.skyCoflUpdatedMs)
@@ -363,25 +373,18 @@ public class HypixelPriceService {
             double lowestBin = extractPositiveDouble(bin, "lowest", "lowestBin", "min");
 
             if (median7d > 0 || lowestBin > 0) {
-                ExternalItemCacheEntry entry = externalMarketCache.computeIfAbsent(normId, ExternalItemCacheEntry::new);
-                synchronized (entry) {
-                    if (median7d > 0) entry.skyCofl7dMedian = median7d;
-                    if (lowestBin > 0) entry.skyCoflLowestBin = lowestBin;
-                    if (salesPerDay > 0) entry.skyCoflDailySales = salesPerDay;
-                    else if (totalSales > 0) entry.skyCoflDailySales = totalSales / 7.0;
-                    if (coeffVar > 0) entry.skyCoflVolatility = coeffVar;
-                    entry.skyCoflUpdatedMs = System.currentTimeMillis();
-                }
+                ingestCoflnetData(
+                        normId,
+                        median7d,
+                        lowestBin,
+                        salesPerDay > 0 ? salesPerDay : (totalSales > 0 ? totalSales / 7.0 : 0.0),
+                        coeffVar
+                );
             }
             return null;
         }, parallelFetchPool);
     }
 
-    /**
-     * Bewertet historische Werte konservativer als aktuellere Daten:
-     * - Echtzeit-Verkäufe (auctions_ended EMA) und SkyAH haben höchste Gewichtung.
-     * - Ältere 3d/7d-Daten erhalten Recency-Decay und Sicherheitsabschläge.
-     */
     public Optional<ExternalMarketConsensus> getMarketConsensus(String skyblockId, String fallbackDisplayName) {
         ExternalItemCacheEntry entry = null;
         if (skyblockId != null && !skyblockId.isEmpty()) {
@@ -405,7 +408,6 @@ public class HypixelPriceService {
             double weightedFreshnessSum = 0.0;
             double totalWeightSum = 0.0;
 
-            // 0. Echtzeit Hypixel auctions_ended EMA (höchste Aktualität -> nur 1.5% Abschlag)
             if (entry.liveEndedSaleEma > 0) {
                 double ageHours = computeAgeHours(now, entry.liveEndedUpdatedMs);
                 double freshness = computeRecencyDecay(ageHours);
@@ -419,7 +421,6 @@ public class HypixelPriceService {
                 sourcesCount++;
             }
 
-            // 1. SkyAH (aktueller 24h/Clean-Schnitt -> 2.5% Sicherheitsabschlag)
             double skyAhRef = entry.skyAhCleanMedian > 0 ? entry.skyAhCleanMedian : entry.skyAhMedian;
             if (skyAhRef > 0) {
                 double ageHours = computeAgeHours(now, entry.skyAhUpdatedMs);
@@ -435,7 +436,6 @@ public class HypixelPriceService {
                 sourcesCount++;
             }
 
-            // 2. Moulberry NEU (3-Tage-Schnitt -> 4.5% Sicherheitsabschlag)
             double moulberryRef = entry.moulberry3DayCleanPrice > 0
                     ? entry.moulberry3DayCleanPrice
                     : (entry.moulberry3DayAvgPrice > 0 ? entry.moulberry3DayAvgPrice : entry.moulberry3DayLbin);
@@ -453,7 +453,6 @@ public class HypixelPriceService {
                 sourcesCount++;
             }
 
-            // 3. SkyCofl (7-Tage-Historie -> 6.0% Sicherheitsabschlag)
             if (entry.skyCofl7dMedian > 0) {
                 double ageHours = computeAgeHours(now, entry.skyCoflUpdatedMs);
                 double freshness = computeRecencyDecay(ageHours);
@@ -757,10 +756,6 @@ public class HypixelPriceService {
         }, backgroundScheduler);
     }
 
-    /**
-     * Leichtgewichtiger NBT-Parser für Hypixel Base64+GZIP item_bytes,
-     * extrahiert ExtraAttributes.id und display.Name ohne externe Abhängigkeiten.
-     */
     private static DecodedItemMeta decodeNbtItemMeta(String base64Gzip) {
         if (base64Gzip == null || base64Gzip.isEmpty()) {
             return DecodedItemMeta.EMPTY;
@@ -773,7 +768,7 @@ public class HypixelPriceService {
                 if (rootType != 10) {
                     return DecodedItemMeta.EMPTY;
                 }
-                readNbtString(in); // root tag name
+                readNbtString(in);
                 NbtScanState state = new NbtScanState();
                 skipOrScanCompound(in, "", state);
                 String cleanDisplay = state.displayName.replaceAll("§[0-9a-fk-orA-FK-OR]", "").trim();
