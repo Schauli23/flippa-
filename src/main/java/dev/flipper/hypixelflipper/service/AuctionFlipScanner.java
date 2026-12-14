@@ -12,6 +12,9 @@ import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase.ItemRecord;
 import dev.flipper.hypixelflipper.model.AuctionFeatureVector;
 import dev.flipper.hypixelflipper.model.AuctionFeatureVector.FeeBreakdown;
 import dev.flipper.hypixelflipper.service.HypixelPriceService.ExternalMarketConsensus;
+import dev.flipper.hypixelflipper.service.HypixelPriceService.TrendAnalysis;
+import dev.flipper.hypixelflipper.service.HypixelPriceService.TrendRegime;
+import dev.flipper.hypixelflipper.service.MarketCycleAndRiskAnalyzer.CycleRiskAssessment;
 import dev.flipper.hypixelflipper.util.SkyBlockItemNbtParser;
 import dev.flipper.hypixelflipper.util.SkyBlockItemNbtParser.ModifierProfile;
 import dev.flipper.hypixelflipper.util.SkyBlockItemNbtParser.ParsedSkyBlockItem;
@@ -159,7 +162,7 @@ public class AuctionFlipScanner {
         if (manualTrigger) {
             HypixelChatListener.sendClientMessage(
                     Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                            .append(Component.literal("Scanne Hypixel-AH + SkyAH/Moulberry/SkyCofl & dekodiere NBT-Features...").withStyle(GRAY))
+                            .append(Component.literal("Analysiere Live-AH, Trends & Zyklus-/Event-Risiken...").withStyle(GRAY))
             );
         }
 
@@ -245,7 +248,6 @@ public class AuctionFlipScanner {
                     if (rawName.isEmpty() || auctionUuid.isEmpty() || auctioneerUuid.isEmpty()) continue;
                     if (isExcludedItem(rawName)) continue;
 
-                    // NBT-Daten und Item-Eigenschaften dekodieren
                     ComparableDescriptor desc = buildComparableDescriptor(rawName, rawLore, itemBytes);
                     if (desc.comparableKey().isEmpty()) continue;
 
@@ -280,6 +282,8 @@ public class AuctionFlipScanner {
             double minRequiredProfit = Math.max(config.minProfitCoins, 150_000.0);
             double globalCalibration = database.getModelStateSnapshot().globalProfitCalibration;
             double maturityFactor = database.getModelMaturityFactor();
+            String activeMayor = priceService.getCurrentMayorName();
+            boolean derpyActive = priceService.isDerpyMayorActive();
 
             List<RawCandidate> rawCandidates = new ArrayList<>();
 
@@ -323,7 +327,6 @@ public class AuctionFlipScanner {
                         allSellers.size()
                 );
 
-                // Historische Preis- und Marktdaten aus SkyAH, Moulberry und SkyCofl abrufen
                 Optional<ExternalMarketConsensus> extOpt =
                         priceService.getMarketConsensus(lowest.baseItemId(), lowest.comparableDisplayName());
 
@@ -351,71 +354,124 @@ public class AuctionFlipScanner {
                     if (third.price() > fourth.price() * 1.28) continue;
                 }
 
-                // 1. Sauberen Basis-Marktwert aus Live-AH + externen Datenbanken (SkyAH/Moulberry/SkyCofl) bestimmen
-                double cleanSecondRef = Math.max(1.0, secondPrice - secondSoftModValue);
-                double predictedBaseValue = Math.min(cleanSecondRef, cleanPoolMedian);
+                Optional<ItemRecord> dbRecordOpt = database.getRecord(lowest.comparableKey());
+                ItemRecord dbRecord = dbRecordOpt.orElse(null);
 
+                // 1. Aktueller Live-Ankerwert hat höchste Priorität
+                double cleanSecondRef = Math.max(1.0, secondPrice - secondSoftModValue);
+                double liveBaseAnchor = Math.min(cleanSecondRef, cleanPoolMedian);
+                double predictedBaseValue = liveBaseAnchor;
+
+                double recentVerifiedClean = 0.0;
+                if (dbRecord != null && dbRecord.observedSalesCount >= 2 && dbRecord.emaVerifiedSalePrice > 0) {
+                    recentVerifiedClean = Math.max(1.0, dbRecord.emaVerifiedSalePrice - avgPoolSoftModValue);
+                    // Aktuelle verifizierte Verkäufe stärker gewichten als alte historische Daten
+                    double recentWeight = Math.min(0.45, 0.18 + (dbRecord.observedSalesCount / 25.0) * 0.27);
+                    predictedBaseValue = (predictedBaseValue * (1.0 - recentWeight)) + (recentVerifiedClean * recentWeight);
+                }
+
+                // 2. Externe historische Datenbanken konservativer einrechnen (Recency-Gewichtung + Abwärts-Asymmetrie)
                 int externalSourcesUsed = 0;
                 double externalAgreementScore = 0.35;
+                double recencyConfidence = 0.50;
+                double historicalDailyVol = effectiveListingsCount;
+                double volatility = dbRecord != null ? dbRecord.emaVolatility : 0.14;
+
                 if (extOpt.isPresent()) {
                     ExternalMarketConsensus ext = extOpt.get();
                     externalSourcesUsed = ext.sourcesCount();
                     externalAgreementScore = ext.agreementScore();
-                    double extBase = ext.consensusBasePrice();
-                    if (extBase > 0) {
-                        // Externe historische Datenbanken (SkyAH/Moulberry/SkyCofl) mit Live-AH fusionieren
-                        double extWeight = Math.min(0.55, 0.25 + (externalSourcesUsed * 0.10));
-                        predictedBaseValue = (predictedBaseValue * (1.0 - extWeight)) + (extBase * extWeight);
-                        // Obergrenze gegen Ausreißer absichern
-                        predictedBaseValue = Math.min(predictedBaseValue, extBase * 1.12);
+                    recencyConfidence = ext.recencyConfidence();
+                    if (ext.estimatedDailyVolume() > 0) {
+                        historicalDailyVol = ext.estimatedDailyVolume();
+                    }
+                    volatility = Math.max(volatility, ext.volatility());
+
+                    double conservativeHistBase = ext.consensusBasePrice();
+                    if (conservativeHistBase > 0) {
+                        // Historische Daten max. 35% Gewichtung (Live bleibt dominant mit >=65%)
+                        double baseHistWeight = Math.min(0.35, (0.12 + externalSourcesUsed * 0.06) * recencyConfidence);
+                        // Falls der aktuelle Markt unter dem historischen Schnitt liegt, Historie noch vorsichtiger gewichten
+                        if (conservativeHistBase > predictedBaseValue) {
+                            baseHistWeight *= 0.65;
+                        }
+                        predictedBaseValue = (predictedBaseValue * (1.0 - baseHistWeight))
+                                + (conservativeHistBase * baseHistWeight);
+                        predictedBaseValue = Math.min(predictedBaseValue, conservativeHistBase * 1.08);
                     }
                 }
 
-                Optional<ItemRecord> dbRecordOpt = database.getRecord(lowest.comparableKey());
-                ItemRecord dbRecord = dbRecordOpt.orElse(null);
-
-                if (dbRecord != null && dbRecord.observationCount >= 4 && dbRecord.emaMarketMedian > 0) {
-                    if (dbRecord.trend == ItemIntelligenceDatabase.PriceTrend.CRASHING) continue;
-                    if (dbRecord.observedSalesCount >= 3 && dbRecord.emaVerifiedSalePrice > 0) {
-                        double verifiedClean = Math.max(1.0, dbRecord.emaVerifiedSalePrice - avgPoolSoftModValue);
-                        double verifiedWeight = Math.min(0.45, (dbRecord.observedSalesCount / 30.0) * 0.45);
-                        predictedBaseValue = (predictedBaseValue * (1.0 - verifiedWeight)) + (verifiedClean * verifiedWeight);
-                    }
+                // 3. Multi-Horizont-Trendanalyse (Live vs. kurzfristige Sales vs. 3d vs. 7d)
+                TrendAnalysis trendAnalysis = priceService.analyzeTrend(
+                        liveBaseAnchor,
+                        recentVerifiedClean,
+                        extOpt.orElse(null)
+                );
+                if (trendAnalysis.hardReject()
+                        || (dbRecord != null && dbRecord.observationCount >= 4 && dbRecord.trend == ItemIntelligenceDatabase.PriceTrend.CRASHING)) {
+                    continue;
                 }
 
-                // 2. Dekodierte NBT-Upgrades zum prognostizierten Basiswert addieren
+                // 4. Tag-Nacht-Zyklus, Ingame-Events & Mayor-Risiko berechnen
+                String category = dbRecord != null && dbRecord.category != null ? dbRecord.category : "ITEM";
+                CycleRiskAssessment cycleRisk = MarketCycleAndRiskAnalyzer.analyzeCycleAndEventRisk(
+                        lowest.baseItemId(),
+                        lowest.comparableDisplayName(),
+                        category,
+                        activeMayor,
+                        listings.size(),
+                        historicalDailyVol,
+                        volatility
+                );
+
+                // Hohes Event-/Zyklus-Risiko erfordert größeren Sicherheitsabstand
+                if (cycleRisk.totalCycleRisk() > 0.78) {
+                    continue;
+                }
+
+                // 5. Dekodierte NBT-Upgrades zum Basiswert addieren
                 double predictedModValue = lowest.modifiers().computeSoftCoinValue(predictedBaseValue);
                 double predictedTotalMarketValue = predictedBaseValue + predictedModValue;
 
                 if (lowest.price() < predictedTotalMarketValue * 0.38) continue;
                 if (lowest.price() >= predictedTotalMarketValue * 0.94) continue;
 
-                // 3. Zielverkaufspreis & exakte Hypixel-AH-Gebühren berechnen
+                // 6. Risiko- und Trend-bereinigten Zielverkaufspreis berechnen
                 double itemRealization = dbRecord != null ? dbRecord.realizationFactor : 0.98;
-                double targetSellPrice = Math.floor(predictedTotalMarketValue * UNDERCUT_TARGET_FACTOR * itemRealization);
+                double riskAndTrendFactor = trendAnalysis.targetSellMultiplier() * (1.0 - cycleRisk.recommendedTargetHaircut());
+                double targetSellPrice = Math.floor(
+                        predictedTotalMarketValue * UNDERCUT_TARGET_FACTOR * itemRealization * riskAndTrendFactor
+                );
                 if (targetSellPrice <= lowest.price()) continue;
 
                 FeeBreakdown fees = AuctionFeatureVector.calculateHypixelAhFees(
                         lowest.price(),
                         targetSellPrice,
-                        config.auctionTaxRate
+                        config.auctionTaxRate,
+                        derpyActive
                 );
 
                 double calibratedNetProfit = fees.netProfitCoins() * globalCalibration;
                 double calibratedRoiPercent = (calibratedNetProfit / lowest.price()) * 100.0;
 
+                // Bei erhöhtem Zyklus-/Event-Risiko steigt die Mindest-ROI-Anforderung dynamisch
+                double dynamicMinRoi = MIN_CONSERVATIVE_ROI + (cycleRisk.totalCycleRisk() * 6.0);
                 if (calibratedNetProfit < minRequiredProfit
-                        || calibratedRoiPercent < MIN_CONSERVATIVE_ROI
+                        || calibratedRoiPercent < dynamicMinRoi
                         || calibratedRoiPercent > MAX_REALISTIC_ROI) {
                     continue;
                 }
 
-                // 4. Feature-Vektor für das KI-Modell aufbereiten
+                // 7. Feature-Vektor für das KI-Modell erstellen
                 AuctionFeatureVector featureVector = buildFeatureVector(
                         lowest,
                         dbRecord,
                         effectiveListingsCount,
                         allSellers.size(),
+                        volatility,
+                        recencyConfidence,
+                        trendAnalysis,
+                        cycleRisk,
                         predictedBaseValue,
                         predictedModValue,
                         predictedTotalMarketValue,
@@ -442,15 +498,15 @@ public class AuctionFlipScanner {
                         modAdvantageRatio
                 );
 
-                // Zusätzlicher Konsens-Bonus, wenn SkyAH/Moulberry/SkyCofl den Preis bestätigen
-                if (externalSourcesUsed >= 2 && externalAgreementScore >= 0.65) {
-                    aiScore = Math.min(100, aiScore + 4);
-                }
+                // KI-Score um Trend-Momentum & Zyklus-/Event-Risiko anpassen
+                int trendBonus = (int) Math.round(trendAnalysis.momentumScore() * 6.0);
+                int cycleRiskPenalty = (int) Math.round(cycleRisk.totalCycleRisk() * 14.0);
+                int consensusBonus = (externalSourcesUsed >= 2 && externalAgreementScore >= 0.65 && recencyConfidence >= 0.55) ? 3 : 0;
+                aiScore = (int) clamp(aiScore + trendBonus + consensusBonus - cycleRiskPenalty, 1, 100);
 
                 int minRequiredAiScore = (int) Math.round(65 - (maturityFactor * 10.0));
                 if (aiScore < minRequiredAiScore) continue;
 
-                // SkyCofl-7d-Daten für Top-Kandidaten im Hintergrund vorladen
                 priceService.prefetchSkyCoflItemAsync(lowest.baseItemId());
 
                 boolean freshlyListed = (now - lowest.startTimeMs()) <= 120_000L;
@@ -570,6 +626,10 @@ public class AuctionFlipScanner {
             ItemRecord dbRecord,
             int activeListings,
             int uniqueSellers,
+            double volatility,
+            double recencyConfidence,
+            TrendAnalysis trendAnalysis,
+            CycleRiskAssessment cycleRisk,
             double predictedBaseValue,
             double predictedModValue,
             double predictedTotalMarketValue,
@@ -588,23 +648,11 @@ public class AuctionFlipScanner {
         );
         double liquidityFeature = clamp((activeListings - 4.0) / 26.0, 0.0, 1.0);
         double sellerDiversityFeature = clamp((uniqueSellers - 3.0) / 17.0, 0.0, 1.0);
-
-        double volatility = dbRecord != null ? dbRecord.emaVolatility : 0.16;
         double stabilityFeature = clamp(1.0 - (volatility * 2.2), 0.0, 1.0);
 
         double modPremiumFeature = predictedBaseValue > 0
                 ? clamp((predictedModValue - avgPoolSoftModValue) / (predictedBaseValue * 0.25), -1.0, 1.0)
                 : 0.0;
-
-        double trendFeature = 0.0;
-        if (dbRecord != null && dbRecord.trend != null) {
-            trendFeature = switch (dbRecord.trend) {
-                case RISING -> 0.8;
-                case STABLE -> 0.2;
-                case FALLING -> -0.5;
-                case CRASHING -> -1.0;
-            };
-        }
 
         double personalWeightFeature = dbRecord != null
                 ? clamp((dbRecord.aiWeight - 0.15) / 1.85, 0.0, 1.0)
@@ -627,8 +675,12 @@ public class AuctionFlipScanner {
                 stabilityFeature,
                 modPremiumFeature,
                 externalAgreementScore,
-                trendFeature,
+                recencyConfidence,
+                trendAnalysis.momentumScore(),
+                cycleRisk.totalCycleRisk(),
                 personalWeightFeature,
+                trendAnalysis.summaryLabel(),
+                cycleRisk,
                 predictedBaseValue,
                 predictedModValue,
                 predictedTotalMarketValue,
@@ -764,20 +816,26 @@ public class AuctionFlipScanner {
         String command = "/ah " + opp.sellerName();
         AuctionFeatureVector fv = opp.featureVector();
         FeeBreakdown fees = fv.feeBreakdown();
+        CycleRiskAssessment risk = fv.cycleRisk();
 
-        MutableComponent hoverText = Component.literal("KI-Markt-Analyse: ").withStyle(GOLD_BOLD)
+        MutableComponent hoverText = Component.literal("KI-Markt- & Risiko-Analyse: ").withStyle(GOLD_BOLD)
                 .append(Component.literal(opp.itemName()).withStyle(AQUA))
                 .append(Component.literal("\nNBT-Upgrades: ").withStyle(GRAY))
                 .append(Component.literal(opp.modifierSummary()
                         + (opp.softModifierValue() > 0
                         ? " (+" + HypixelChatListener.formatCoins(opp.softModifierValue()) + ")"
                         : "")).withStyle(WHITE))
-                .append(Component.literal("\nMarktwert-Prognose: ").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatCoins(fv.predictedTotalMarketValue())
-                        + " (" + fv.externalSourcesUsed() + " ext. Quellen)").withStyle(YELLOW))
+                .append(Component.literal("\nMarkttrend: ").withStyle(GRAY))
+                .append(Component.literal(fv.trendLabel()).withStyle(
+                        fv.priceTrendFeature() >= 0 ? GREEN_BOLD : YELLOW))
+                .append(Component.literal("\nZyklus/Event-Risiko: ").withStyle(GRAY))
+                .append(Component.literal(String.format(Locale.US, "%.0f%% (Ø Hold ~%.1fh) — %s",
+                        risk.totalCycleRisk() * 100.0,
+                        risk.expectedHoldHours(),
+                        risk.riskSummary())).withStyle(AQUA))
                 .append(Component.literal("\nBIN-Kaufpreis: ").withStyle(GRAY))
                 .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice())).withStyle(WHITE))
-                .append(Component.literal("\nKI-Zielverkauf: ").withStyle(GRAY))
+                .append(Component.literal("\nKI-Zielverkauf (risikobereinigt): ").withStyle(GRAY))
                 .append(Component.literal(HypixelChatListener.formatCoins(opp.targetSellPrice())).withStyle(WHITE))
                 .append(Component.literal("\nAH-Gebühren gesamt: ").withStyle(GRAY))
                 .append(Component.literal("-" + HypixelChatListener.formatCoins(fees.totalFeesCoins())
