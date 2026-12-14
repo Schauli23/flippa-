@@ -302,7 +302,7 @@ public class AuctionFlipScanner {
 
                 // KI-kalibrierter Ziel-Verkaufspreis & konservativer Profit
                 double itemRealization = dbRecord != null ? dbRecord.realizationFactor : 0.98;
-                double rawTargetSell = conservativeMarketRef * UNDCUT_TARGET_FACTOR * itemRealization;
+                double rawTargetSell = conservativeMarketRef * UNDERCUT_TARGET_FACTOR * itemRealization;
                 double targetSellPrice = Math.floor(rawTargetSell);
                 if (targetSellPrice <= lowest.price()) continue;
 
