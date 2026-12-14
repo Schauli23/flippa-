@@ -6,13 +6,21 @@ import dev.flipper.hypixelflipper.model.ActiveFlip;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
-import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 
 import java.nio.file.Path;
 import java.util.Locale;
 
 public class FlipCommandHandler {
+
+    private static final Style GOLD_BOLD = Style.EMPTY.withColor(0xFFAA00).withBold(true);
+    private static final Style GRAY = Style.EMPTY.withColor(0xAAAAAA);
+    private static final Style DARK_GRAY = Style.EMPTY.withColor(0x555555);
+    private static final Style AQUA = Style.EMPTY.withColor(0x55FFFF);
+    private static final Style GREEN = Style.EMPTY.withColor(0x55FF55);
+    private static final Style YELLOW = Style.EMPTY.withColor(0xFFFF55);
+    private static final Style RED = Style.EMPTY.withColor(0xFF5555);
 
     public static void register(
             CommandDispatcher<FabricClientCommandSource> dispatcher,
@@ -32,9 +40,9 @@ public class FlipCommandHandler {
                 .then(ClientCommands.literal("reset").executes(ctx -> {
                     chatListener.resetSession();
                     HypixelChatListener.sendClientMessage(
-                            Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                                     .append(Component.literal("Session-Statistiken und aktive Flips wurden zurückgesetzt.")
-                                            .withStyle(ChatFormatting.YELLOW))
+                                            .withStyle(YELLOW))
                     );
                     return 1;
                 }))
@@ -42,14 +50,14 @@ public class FlipCommandHandler {
                     try {
                         Path exported = chatListener.exportToCsv();
                         HypixelChatListener.sendClientMessage(
-                                Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                                Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                                         .append(Component.literal("Export gespeichert unter: " + exported.getFileName())
-                                                .withStyle(ChatFormatting.GREEN))
+                                                .withStyle(GREEN))
                         );
                     } catch (Exception e) {
                         HypixelChatListener.sendClientMessage(
                                 Component.literal("[Flipper] Fehler beim Export: " + e.getMessage())
-                                        .withStyle(ChatFormatting.RED)
+                                        .withStyle(RED)
                         );
                     }
                     return 1;
@@ -68,9 +76,9 @@ public class FlipCommandHandler {
 
                     priceService.forceRefreshAsync();
                     HypixelChatListener.sendClientMessage(
-                            Component.literal("[Flipper] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                            Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
                                     .append(Component.literal("Konfiguration neu geladen & API-Cache wird aktualisiert.")
-                                            .withStyle(ChatFormatting.GREEN))
+                                            .withStyle(GREEN))
                     );
                     return 1;
                 }))
@@ -87,14 +95,14 @@ public class FlipCommandHandler {
         int active = chatListener.getActiveFlipCount();
         double winRate = chatListener.getWinRatePercent();
 
-        ChatFormatting profitColor = profit >= 0 ? ChatFormatting.GREEN : ChatFormatting.RED;
+        Style profitStyle = profit >= 0 ? GREEN : RED;
 
         HypixelChatListener.sendClientMessage(
-                Component.literal("[Flipper Status] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                        .append(Component.literal("Profit: ").withStyle(ChatFormatting.GRAY))
-                        .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitColor))
+                Component.literal("[Flipper Status] ").withStyle(GOLD_BOLD)
+                        .append(Component.literal("Profit: ").withStyle(GRAY))
+                        .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitStyle))
                         .append(Component.literal(String.format(Locale.US, " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Cache: %d Items",
-                                completed, winRate, active, priceService.getCachedItemCount())).withStyle(ChatFormatting.GRAY))
+                                completed, winRate, active, priceService.getCachedItemCount())).withStyle(GRAY))
         );
 
         chatListener.getCurrentFlip().ifPresent(flip -> {
@@ -102,12 +110,12 @@ public class FlipCommandHandler {
                     ? flip.netProfit
                     : flip.getEstimatedNetProfit(config.auctionTaxRate);
             HypixelChatListener.sendClientMessage(
-                    Component.literal("  ↳ Letzter Flip: ").withStyle(ChatFormatting.DARK_GRAY)
-                            .append(Component.literal(flip.itemName).withStyle(ChatFormatting.AQUA))
+                    Component.literal("  ↳ Letzter Flip: ").withStyle(DARK_GRAY)
+                            .append(Component.literal(flip.itemName).withStyle(AQUA))
                             .append(Component.literal(" | Kauf: " + HypixelChatListener.formatCoins(flip.buyPrice)
                                     + " | Ziel: " + HypixelChatListener.formatCoins(flip.expectedSellPrice)
                                     + " | Netto: " + HypixelChatListener.formatSignedCoins(est))
-                                    .withStyle(ChatFormatting.GRAY))
+                                    .withStyle(GRAY))
             );
         });
     }
