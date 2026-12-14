@@ -230,19 +230,19 @@ public class FlipperGuiScreen extends Screen {
             Component rowLabel = Component.literal(opp.freshlyListed() ? "[SNIPE] " : "[DEAL] ")
                     .withStyle(opp.freshlyListed() ? GREEN_BOLD : GOLD_BOLD)
                     .append(Component.literal(truncate(opp.itemName(), 21)).withStyle(WHITE))
-                    .append(Component.literal(" | " + HypixelChatListener.formatCoins(opp.buyPrice)).withStyle(YELLOW))
-                    .append(Component.literal(" -> " + HypixelChatListener.formatCoins(opp.targetSellPrice)).withStyle(GRAY))
-                    .append(Component.literal(" | " + HypixelChatListener.formatSignedCoins(opp.netProfit)
+                    .append(Component.literal(" | " + HypixelChatListener.formatCoins(opp.buyPrice())).withStyle(YELLOW))
+                    .append(Component.literal(" -> " + HypixelChatListener.formatCoins(opp.targetSellPrice())).withStyle(GRAY))
+                    .append(Component.literal(" | " + HypixelChatListener.formatSignedCoins(opp.netProfit())
                             + String.format(Locale.US, " (%.0f%%)", opp.roiPercent())).withStyle(GREEN_BOLD))
                     .append(Component.literal(" | KI " + opp.aiScore() + "%").withStyle(AQUA));
 
             Component tooltipText = Component.literal(opp.itemName()).withStyle(GOLD_BOLD)
                     .append(Component.literal("\nVerkäufer: " + opp.sellerName()).withStyle(WHITE))
-                    .append(Component.literal("\nBIN-Kaufpreis: " + HypixelChatListener.formatCoins(opp.buyPrice)).withStyle(YELLOW))
-                    .append(Component.literal("\nAktiver Markt-Median: " + HypixelChatListener.formatCoins(opp.marketMedian)).withStyle(GRAY))
-                    .append(Component.literal("\nKI-Zielpreis: " + HypixelChatListener.formatCoins(opp.targetSellPrice)).withStyle(WHITE))
+                    .append(Component.literal("\nBIN-Kaufpreis: " + HypixelChatListener.formatCoins(opp.buyPrice())).withStyle(YELLOW))
+                    .append(Component.literal("\nAktiver Markt-Median: " + HypixelChatListener.formatCoins(opp.marketMedian())).withStyle(GRAY))
+                    .append(Component.literal("\nKI-Zielpreis: " + HypixelChatListener.formatCoins(opp.targetSellPrice())).withStyle(WHITE))
                     .append(Component.literal("\nKalibrierter Profit: "
-                            + HypixelChatListener.formatSignedCoins(opp.netProfit)).withStyle(GREEN_BOLD))
+                            + HypixelChatListener.formatSignedCoins(opp.netProfit())).withStyle(GREEN_BOLD))
                     .append(Component.literal(String.format(Locale.US,
                             "\nKI-Score: %d%% | Item-Gewicht: %.2fx (%d BINs / %d Verkäufer)",
                             opp.aiScore(), opp.aiWeight(), opp.activeListings(), opp.uniqueSellers())).withStyle(AQUA))
