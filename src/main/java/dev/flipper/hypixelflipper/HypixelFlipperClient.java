@@ -41,7 +41,7 @@ public class HypixelFlipperClient implements ClientModInitializer {
 
         priceService.forceRefreshAsync();
 
-        KeyMapping toggleHudKey = KeyMappingHelper.registerKeyBinding(new KeyMapping(
+        KeyMapping toggleHudKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.hypixelflipper.toggle_hud",
                 InputConstants.Type.KEYSYM,
                 InputConstants.KEY_H,
