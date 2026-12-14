@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.flipper.hypixelflipper.chat.HypixelChatListener;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
+import dev.flipper.hypixelflipper.model.PriceStats;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -23,6 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,12 +43,18 @@ public class AuctionFlipScanner {
     private static final String AUCTIONS_API_URL = "https://api.hypixel.net/v2/skyblock/auctions?page=";
     private static final String MOJANG_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
-    // Prüft alle 2,5 Sekunden Seite 0 auf ein neues Hypixel-API-Update (lastUpdated)
     private static final long POLL_INTERVAL_MS = 2_500L;
     private static final int MAX_PAGES_TO_SCAN = 65;
-    private static final int MIN_ACTIVE_LISTINGS = 4;
-    private static final double MIN_ROI_PERCENT = 8.0;
-    private static final int MAX_PROPOSALS_PER_SCAN = 5;
+
+    // Anti-Manipulation Schwellenwerte
+    private static final int MIN_ACTIVE_LISTINGS = 8;
+    private static final int MIN_UNIQUE_SELLERS = 5;
+    private static final double MIN_CONSERVATIVE_ROI = 10.0;
+    private static final double MAX_REALISTIC_ROI = 90.0;
+    private static final double UNDERCUT_TARGET_FACTOR = 0.97; // 3% unter Referenzpreis für schnellen Verkauf
+    private static final double EXTRA_SAFETY_BUFFER = 0.015;   // 1,5% zusätzlicher Puffer gegen Undercuts
+    private static final int MAX_GUI_DEALS = 35;
+    private static final int MAX_CHAT_PROPOSALS_PER_SCAN = 3;
 
     private static final Set<String> REFORGE_PREFIXES = Set.of(
             "ancient", "necrotic", "giant", "withered", "fabled", "spiritual", "precise",
@@ -63,7 +72,8 @@ public class AuctionFlipScanner {
     private static final List<String> EXCLUDED_KEYWORDS = List.of(
             "enchanted book", "minion", "attribute shard", "potion", "rune",
             "crimson", "terror", "aurora", "fervor", "hollow", "kuudra",
-            "cake soul", "new year cake", "training dummy", "beastmaster crest"
+            "cake soul", "new year cake", "training dummy", "beastmaster crest",
+            "skin", "dye", "furniture", "abiphone case", "barn skin"
     );
 
     private static final Pattern PET_LEVEL_PATTERN = Pattern.compile("^\\[lvl \\d+\\].*", Pattern.CASE_INSENSITIVE);
@@ -77,20 +87,24 @@ public class AuctionFlipScanner {
     private static final Style GREEN_BOLD = Style.EMPTY.withColor(0x55FF55).withBold(true);
 
     private final FlipperConfig config;
+    private final HypixelPriceService priceService;
     private final HttpClient httpClient;
     private final ExecutorService executor;
 
     private final Map<String, String> uuidToNameCache = new ConcurrentHashMap<>();
     private final Set<String> announcedAuctionUuids = ConcurrentHashMap.newKeySet();
+    private final List<FlipOpportunity> latestVerifiedDeals = new CopyOnWriteArrayList<>();
     private final AtomicBoolean scanInProgress = new AtomicBoolean(false);
 
     private volatile boolean autoScanEnabled = true;
     private volatile long lastPollEpochMs = 0L;
+    private volatile long lastCompletedScanMs = 0L;
     private volatile long lastSeenApiTimestamp = 0L;
     private volatile int totalFlipsFound = 0;
 
-    public AuctionFlipScanner(FlipperConfig config) {
+    public AuctionFlipScanner(FlipperConfig config, HypixelPriceService priceService) {
         this.config = config;
+        this.priceService = priceService;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(6))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -131,7 +145,7 @@ public class AuctionFlipScanner {
         if (manualTrigger) {
             HypixelChatListener.sendClientMessage(
                     Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                            .append(Component.literal("Durchsuche Hypixel Auktionshaus sofort nach BIN-Flips...").withStyle(GRAY))
+                            .append(Component.literal("Prüfe Auktionshaus auf manipulationssichere BIN-Flips...").withStyle(GRAY))
             );
         }
 
@@ -140,13 +154,6 @@ public class AuctionFlipScanner {
                     scanInProgress.set(false);
                     if (ex != null) {
                         LOGGER.warn("Fehler beim AH-Flip-Scan: {}", ex.getMessage());
-                        if (manualTrigger) {
-                            HypixelChatListener.sendClientMessage(
-                                    Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                                            .append(Component.literal("AH-Scan fehlgeschlagen: " + ex.getMessage())
-                                                    .withStyle(Style.EMPTY.withColor(0xFF5555)))
-                            );
-                        }
                     }
                 });
     }
@@ -160,7 +167,6 @@ public class AuctionFlipScanner {
 
             long apiLastUpdated = firstPage.has("lastUpdated") ? firstPage.get("lastUpdated").getAsLong() : 0L;
             if (!manualTrigger && apiLastUpdated > 0L && apiLastUpdated <= lastSeenApiTimestamp) {
-                // Hypixel hat noch keinen neuen Snapshot veröffentlicht -> kein unnötiger Full-Scan
                 return;
             }
             if (apiLastUpdated > 0L) {
@@ -198,7 +204,7 @@ public class AuctionFlipScanner {
                     if (auc.has("claimed") && auc.get("claimed").getAsBoolean()) continue;
 
                     long end = auc.has("end") ? auc.get("end").getAsLong() : 0L;
-                    if (end <= now + 10_000L) continue;
+                    if (end <= now + 15_000L) continue;
 
                     double price = auc.has("starting_bid") ? auc.get("starting_bid").getAsDouble() : 0.0;
                     if (price <= 0) continue;
@@ -221,80 +227,153 @@ public class AuctionFlipScanner {
                 }
             }
 
-            double minRequiredProfit = Math.max(config.minProfitCoins, 100_000.0);
-            List<FlipOpportunity> candidates = new ArrayList<>();
+            double minRequiredProfit = Math.max(config.minProfitCoins, 150_000.0);
+            List<RawCandidate> rawCandidates = new ArrayList<>();
 
             for (List<BinListing> listings : groupedListings.values()) {
                 if (listings.size() < MIN_ACTIVE_LISTINGS) continue;
+
+                // 1. Verkäufervielfalt prüfen (schützt vor Single-/Duo-Buyouts)
+                Set<String> allSellers = new HashSet<>();
+                for (BinListing l : listings) {
+                    allSellers.add(l.auctioneerUuid());
+                }
+                if (allSellers.size() < MIN_UNIQUE_SELLERS) continue;
 
                 listings.sort(Comparator.comparingDouble(BinListing::price));
                 BinListing lowest = listings.get(0);
                 BinListing second = listings.get(1);
                 BinListing third = listings.get(2);
+                BinListing fourth = listings.get(3);
 
-                if (announcedAuctionUuids.contains(lowest.auctionUuid())) continue;
+                // Plätze 2, 3 und 4 müssen von 3 verschiedenen Spielern stammen
+                if (second.auctioneerUuid().equals(third.auctioneerUuid())
+                        || second.auctioneerUuid().equals(fourth.auctioneerUuid())
+                        || third.auctioneerUuid().equals(fourth.auctioneerUuid())) {
+                    continue;
+                }
 
-                // Anti-Manipulation: 2. Preis darf nicht extrem über dem 3. Preis liegen
-                if (second.price() > third.price() * 1.35) continue;
+                // 2. Preis-Cluster-Prüfung (enge Preiswand statt künstlicher Ausreißer)
+                if (second.price() > third.price() * 1.18) continue;
+                if (third.price() > fourth.price() * 1.25) continue;
 
-                double targetSellPrice = Math.floor(second.price() * 0.99);
+                // 3. Markt-Median (P50) aller aktiven BINs berechnen
+                double activeMedian = calculateMedianPrice(listings);
+                if (second.price() > activeMedian * 1.15) continue;
+
+                // 4. Konservativen Referenzpreis bestimmen & mit historischem Median abgleichen
+                double conservativeMarketRef = Math.min(second.price(), activeMedian);
+                Optional<PriceStats> histOpt = priceService.getPriceStats(lowest.rawName());
+                if (histOpt.isPresent() && histOpt.get().medianPrice() > 0) {
+                    double histMedian = histOpt.get().medianPrice();
+                    // Niemals über historischem Median kaufen
+                    if (lowest.price() >= histMedian * 0.90) continue;
+                    // Verkaufspreis maximal 8% über historischem Median ansetzen
+                    conservativeMarketRef = Math.min(conservativeMarketRef, histMedian * 1.08);
+                }
+
+                // Unrealistische Lockangebote (< 40% des Referenzpreises) herausfiltern
+                if (lowest.price() < conservativeMarketRef * 0.40) continue;
+
+                // 5. Konservativer Ziel-Verkaufspreis (3% unter Referenz) & voller Gebührenabzug
+                double targetSellPrice = Math.floor(conservativeMarketRef * UNDCUT_TARGET_FACTOR);
                 if (targetSellPrice <= lowest.price()) continue;
 
-                double effectiveTax = calculateHypixelTaxRate(targetSellPrice);
-                double netProfit = (targetSellPrice * (1.0 - effectiveTax)) - lowest.price();
+                double totalDeductionRate = calculateConservativeDeductionRate(targetSellPrice);
+                double netProfit = (targetSellPrice * (1.0 - totalDeductionRate)) - lowest.price();
                 double roiPercent = (netProfit / lowest.price()) * 100.0;
 
-                if (netProfit >= minRequiredProfit && roiPercent >= MIN_ROI_PERCENT) {
-                    boolean freshlyListed = (now - lowest.startTimeMs()) <= 120_000L;
-                    candidates.add(new FlipOpportunity(
-                            lowest.auctionUuid(),
-                            lowest.auctioneerUuid(),
-                            lowest.rawName(),
-                            lowest.price(),
-                            second.price(),
-                            targetSellPrice,
-                            netProfit,
-                            roiPercent,
-                            listings.size(),
-                            freshlyListed
-                    ));
+                if (netProfit < minRequiredProfit || roiPercent < MIN_CONSERVATIVE_ROI || roiPercent > MAX_REALISTIC_ROI) {
+                    continue;
+                }
+
+                int safetyScore = computeSafetyScore(listings.size(), allSellers.size(), second.price(), fourth.price(), activeMedian);
+                if (safetyScore < 60) continue;
+
+                boolean freshlyListed = (now - lowest.startTimeMs()) <= 120_000L;
+                rawCandidates.add(new RawCandidate(
+                        lowest,
+                        second.price(),
+                        activeMedian,
+                        targetSellPrice,
+                        netProfit,
+                        roiPercent,
+                        listings.size(),
+                        allSellers.size(),
+                        safetyScore,
+                        freshlyListed
+                ));
+            }
+
+            rawCandidates.sort(Comparator
+                    .comparingInt(RawCandidate::safetyScore).reversed()
+                    .thenComparing(Comparator.comparingDouble(RawCandidate::netProfit).reversed()));
+
+            int limit = Math.min(rawCandidates.size(), MAX_GUI_DEALS);
+            List<CompletableFuture<FlipOpportunity>> resolveFutures = new ArrayList<>(limit);
+
+            for (int i = 0; i < limit; i++) {
+                final RawCandidate rc = rawCandidates.get(i);
+                resolveFutures.add(CompletableFuture.supplyAsync(() -> {
+                    Optional<String> sellerOpt = resolvePlayerName(rc.lowest().auctioneerUuid());
+                    return sellerOpt.map(seller -> new FlipOpportunity(
+                            rc.lowest().auctionUuid(),
+                            rc.lowest().auctioneerUuid(),
+                            seller,
+                            rc.lowest().rawName(),
+                            rc.lowest().price(),
+                            rc.secondLowestPrice(),
+                            rc.marketMedian(),
+                            rc.targetSellPrice(),
+                            rc.netProfit(),
+                            rc.roiPercent(),
+                            rc.activeListings(),
+                            rc.uniqueSellers(),
+                            rc.safetyScore(),
+                            rc.freshlyListed()
+                    )).orElse(null);
+                }, executor));
+            }
+
+            List<FlipOpportunity> resolvedDeals = new ArrayList<>();
+            for (CompletableFuture<FlipOpportunity> f : resolveFutures) {
+                FlipOpportunity opp = f.join();
+                if (opp != null) {
+                    resolvedDeals.add(opp);
                 }
             }
 
-            // Frische Snipes (< 2 Min. alt) + höchster Netto-Profit zuerst
-            candidates.sort(Comparator
-                    .comparing(FlipOpportunity::freshlyListed).reversed()
-                    .thenComparing(Comparator.comparingDouble(FlipOpportunity::netProfit).reversed()));
+            latestVerifiedDeals.clear();
+            latestVerifiedDeals.addAll(resolvedDeals);
+            lastCompletedScanMs = System.currentTimeMillis();
 
-            if (candidates.isEmpty()) {
+            if (resolvedDeals.isEmpty()) {
                 if (manualTrigger) {
                     HypixelChatListener.sendClientMessage(
                             Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                                    .append(Component.literal("Aktuell keine neuen BIN-Flips über "
-                                                    + HypixelChatListener.formatCoins(minRequiredProfit) + " Profit gefunden.")
+                                    .append(Component.literal("Keine manipulationssicheren BIN-Flips über "
+                                                    + HypixelChatListener.formatCoins(minRequiredProfit) + " gefunden.")
                                             .withStyle(GRAY))
                     );
                 }
                 return;
             }
 
-            int limit = Math.min(candidates.size(), MAX_PROPOSALS_PER_SCAN);
-            List<CompletableFuture<Void>> lookupFutures = new ArrayList<>(limit);
+            // Für Chat-Benachrichtigungen nach Profit sortieren (max. 3 neue pro Welle)
+            List<FlipOpportunity> chatSorted = new ArrayList<>(resolvedDeals);
+            chatSorted.sort(Comparator
+                    .comparing(FlipOpportunity::freshlyListed).reversed()
+                    .thenComparing(Comparator.comparingDouble(FlipOpportunity::netProfit).reversed()));
 
-            for (int i = 0; i < limit; i++) {
-                final FlipOpportunity opp = candidates.get(i);
-                lookupFutures.add(CompletableFuture.runAsync(() -> {
-                    Optional<String> sellerNameOpt = resolvePlayerName(opp.auctioneerUuid());
-                    if (sellerNameOpt.isEmpty()) return;
-
-                    if (announcedAuctionUuids.add(opp.auctionUuid())) {
-                        totalFlipsFound++;
-                        sendFlipProposalToChat(opp, sellerNameOpt.get());
-                    }
-                }, executor));
+            int sentToChat = 0;
+            for (FlipOpportunity opp : chatSorted) {
+                if (sentToChat >= MAX_CHAT_PROPOSALS_PER_SCAN) break;
+                if (announcedAuctionUuids.add(opp.auctionUuid())) {
+                    totalFlipsFound++;
+                    sentToChat++;
+                    sendFlipProposalToChat(opp);
+                }
             }
-
-            CompletableFuture.allOf(lookupFutures.toArray(new CompletableFuture[0])).join();
 
             if (announcedAuctionUuids.size() > 2_500) {
                 announcedAuctionUuids.clear();
@@ -305,21 +384,25 @@ public class AuctionFlipScanner {
         }
     }
 
-    private void sendFlipProposalToChat(FlipOpportunity opp, String sellerName) {
-        String command = "/ah " + sellerName;
+    private void sendFlipProposalToChat(FlipOpportunity opp) {
+        String command = "/ah " + opp.sellerName();
 
-        MutableComponent hoverText = Component.literal("Flip-Details für ").withStyle(GOLD_BOLD)
-                .append(Component.literal(opp.itemName).withStyle(AQUA))
+        MutableComponent hoverText = Component.literal("Geprüfter Flip: ").withStyle(GOLD_BOLD)
+                .append(Component.literal(opp.itemName()).withStyle(AQUA))
                 .append(Component.literal("\nVerkäufer: ").withStyle(GRAY))
-                .append(Component.literal(sellerName).withStyle(WHITE))
+                .append(Component.literal(opp.sellerName()).withStyle(WHITE))
                 .append(Component.literal("\nBIN-Kaufpreis: ").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice)).withStyle(WHITE))
-                .append(Component.literal("\n2. Günstigster BIN: ").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatCoins(opp.secondLowestPrice)).withStyle(YELLOW))
-                .append(Component.literal("\nNetto-Profit (nach Steuer): ").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatSignedCoins(opp.netProfit)
-                        + String.format(Locale.US, " (%.1f%% ROI)", opp.roiPercent)).withStyle(GREEN_BOLD))
-                .append(Component.literal("\nAktive BIN-Angebote: " + opp.activeListings).withStyle(GRAY))
+                .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice())).withStyle(WHITE))
+                .append(Component.literal("\n2. BIN / Markt-Median: ").withStyle(GRAY))
+                .append(Component.literal(HypixelChatListener.formatCoins(opp.secondLowestPrice)
+                        + " / " + HypixelChatListener.formatCoins(opp.marketMedian())).withStyle(YELLOW))
+                .append(Component.literal("\nKonservativer Zielpreis: ").withStyle(GRAY))
+                .append(Component.literal(HypixelChatListener.formatCoins(opp.targetSellPrice())).withStyle(WHITE))
+                .append(Component.literal("\nKonservativer Profit: ").withStyle(GRAY))
+                .append(Component.literal(HypixelChatListener.formatSignedCoins(opp.netProfit())
+                        + String.format(Locale.US, " (%.1f%% ROI)", opp.roiPercent())).withStyle(GREEN_BOLD))
+                .append(Component.literal("\nSicherheit: " + opp.safetyScore() + "% ("
+                        + opp.activeListings() + " BINs / " + opp.uniqueSellers() + " Verkäufer)").withStyle(AQUA))
                 .append(Component.literal("\n\n▶ Klicke, um " + command + " auszuführen!").withStyle(YELLOW));
 
         Style clickableAhStyle = Style.EMPTY
@@ -329,22 +412,55 @@ public class AuctionFlipScanner {
                 .withClickEvent(new ClickEvent.RunCommand(command))
                 .withHoverEvent(new HoverEvent.ShowText(hoverText));
 
-        MutableComponent prefix = opp.freshlyListed
+        MutableComponent prefix = opp.freshlyListed()
                 ? Component.literal("[SNIPE] ").withStyle(GREEN_BOLD)
                 : Component.literal("[Flip-Fund] ").withStyle(GOLD_BOLD);
 
         MutableComponent message = prefix
-                .append(Component.literal(opp.itemName).withStyle(WHITE))
+                .append(Component.literal(opp.itemName()).withStyle(WHITE))
                 .append(Component.literal(" | Kauf: ").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice)).withStyle(YELLOW))
+                .append(Component.literal(HypixelChatListener.formatCoins(opp.buyPrice())).withStyle(YELLOW))
                 .append(Component.literal(" -> ").withStyle(DARK_GRAY))
-                .append(Component.literal(HypixelChatListener.formatCoins(opp.targetSellPrice)).withStyle(WHITE))
+                .append(Component.literal(HypixelChatListener.formatCoins(opp.targetSellPrice())).withStyle(WHITE))
                 .append(Component.literal(" (").withStyle(GRAY))
-                .append(Component.literal(HypixelChatListener.formatSignedCoins(opp.netProfit)).withStyle(GREEN_BOLD))
-                .append(Component.literal(") ").withStyle(GRAY))
+                .append(Component.literal(HypixelChatListener.formatSignedCoins(opp.netProfit())).withStyle(GREEN_BOLD))
+                .append(Component.literal(" | Safe " + opp.safetyScore() + "%) ").withStyle(GRAY))
                 .append(Component.literal("[" + command + "]").withStyle(clickableAhStyle));
 
         Minecraft.getInstance().execute(() -> HypixelChatListener.sendClientMessage(message));
+    }
+
+    private static double calculateMedianPrice(List<BinListing> sortedListings) {
+        int n = sortedListings.size();
+        if (n == 0) return 0.0;
+        if (n % 2 == 1) {
+            return sortedListings.get(n / 2).price();
+        }
+        return (sortedListings.get((n / 2) - 1).price() + sortedListings.get(n / 2).price()) / 2.0;
+    }
+
+    private static int computeSafetyScore(
+            int listingCount,
+            int uniqueSellers,
+            double secondPrice,
+            double fourthPrice,
+            double medianPrice
+    ) {
+        int score = 40;
+        score += Math.min(25, (listingCount - MIN_ACTIVE_LISTINGS) * 2);
+        score += Math.min(20, (uniqueSellers - MIN_UNIQUE_SELLERS) * 3);
+
+        double clusterSpread = (fourthPrice - secondPrice) / Math.max(1.0, secondPrice);
+        if (clusterSpread <= 0.08) {
+            score += 10;
+        } else if (clusterSpread <= 0.18) {
+            score += 5;
+        }
+
+        if (secondPrice <= medianPrice * 1.03) {
+            score += 5;
+        }
+        return Math.max(0, Math.min(100, score));
     }
 
     private JsonObject fetchAuctionPage(int page) {
@@ -396,7 +512,7 @@ public class AuctionFlipScanner {
         return Optional.empty();
     }
 
-    private double calculateHypixelTaxRate(double sellPrice) {
+    private double calculateConservativeDeductionRate(double sellPrice) {
         double listingFeeRate;
         if (sellPrice < 10_000_000.0) {
             listingFeeRate = 0.01;
@@ -406,7 +522,8 @@ public class AuctionFlipScanner {
             listingFeeRate = 0.025;
         }
         double claimTaxRate = sellPrice >= 1_000_000.0 ? 0.01 : 0.0;
-        return Math.max(config.auctionTaxRate, listingFeeRate + claimTaxRate);
+        double baseTax = Math.max(config.auctionTaxRate, listingFeeRate + claimTaxRate);
+        return baseTax + EXTRA_SAFETY_BUFFER;
     }
 
     private static boolean isExcludedItem(String rawName) {
@@ -435,6 +552,18 @@ public class AuctionFlipScanner {
         return clean.toLowerCase(Locale.ROOT);
     }
 
+    public List<FlipOpportunity> getLatestVerifiedDeals() {
+        return new ArrayList<>(latestVerifiedDeals);
+    }
+
+    public long getLastCompletedScanMs() {
+        return lastCompletedScanMs;
+    }
+
+    public boolean isScanInProgress() {
+        return scanInProgress.get();
+    }
+
     public boolean isAutoScanEnabled() {
         return autoScanEnabled;
     }
@@ -456,16 +585,33 @@ public class AuctionFlipScanner {
             long startTimeMs
     ) {}
 
-    private record FlipOpportunity(
-            String auctionUuid,
-            String auctioneerUuid,
-            String itemName,
-            double buyPrice,
+    private record RawCandidate(
+            BinListing lowest,
             double secondLowestPrice,
+            double marketMedian,
             double targetSellPrice,
             double netProfit,
             double roiPercent,
             int activeListings,
+            int uniqueSellers,
+            int safetyScore,
+            boolean freshlyListed
+    ) {}
+
+    public record FlipOpportunity(
+            String auctionUuid,
+            String auctioneerUuid,
+            String sellerName,
+            String itemName,
+            double buyPrice,
+            double secondLowestPrice,
+            double marketMedian,
+            double targetSellPrice,
+            double netProfit,
+            double roiPercent,
+            int activeListings,
+            int uniqueSellers,
+            int safetyScore,
             boolean freshlyListed
     ) {}
 }
