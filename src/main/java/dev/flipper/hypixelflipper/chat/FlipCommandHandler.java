@@ -3,6 +3,7 @@ package dev.flipper.hypixelflipper.chat;
 import com.mojang.brigadier.CommandDispatcher;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
 import dev.flipper.hypixelflipper.model.ActiveFlip;
+import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -26,15 +27,32 @@ public class FlipCommandHandler {
             CommandDispatcher<FabricClientCommandSource> dispatcher,
             FlipperConfig config,
             HypixelChatListener chatListener,
-            HypixelPriceService priceService
+            HypixelPriceService priceService,
+            AuctionFlipScanner flipScanner
     ) {
         dispatcher.register(ClientCommands.literal("flip")
                 .executes(ctx -> {
-                    printStatus(config, chatListener, priceService);
+                    printStatus(config, chatListener, priceService, flipScanner);
                     return 1;
                 })
                 .then(ClientCommands.literal("status").executes(ctx -> {
-                    printStatus(config, chatListener, priceService);
+                    printStatus(config, chatListener, priceService, flipScanner);
+                    return 1;
+                }))
+                .then(ClientCommands.literal("scan").executes(ctx -> {
+                    flipScanner.triggerScanAsync(true);
+                    return 1;
+                }))
+                .then(ClientCommands.literal("scanner").executes(ctx -> {
+                    boolean nextState = !flipScanner.isAutoScanEnabled();
+                    flipScanner.setAutoScanEnabled(nextState);
+                    HypixelChatListener.sendClientMessage(
+                            Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
+                                    .append(Component.literal(nextState
+                                                    ? "Auto-Flip-Scanner aktiviert (alle 60 Sek.)."
+                                                    : "Auto-Flip-Scanner pausiert.")
+                                            .withStyle(nextState ? GREEN : YELLOW))
+                    );
                     return 1;
                 }))
                 .then(ClientCommands.literal("reset").executes(ctx -> {
@@ -75,9 +93,10 @@ public class FlipCommandHandler {
                     config.cacheTtlSeconds = reloaded.cacheTtlSeconds;
 
                     priceService.forceRefreshAsync();
+                    flipScanner.triggerScanAsync(false);
                     HypixelChatListener.sendClientMessage(
                             Component.literal("[Flipper] ").withStyle(GOLD_BOLD)
-                                    .append(Component.literal("Konfiguration neu geladen & API-Cache wird aktualisiert.")
+                                    .append(Component.literal("Konfiguration neu geladen & AH-Scan gestartet.")
                                             .withStyle(GREEN))
                     );
                     return 1;
@@ -88,7 +107,8 @@ public class FlipCommandHandler {
     private static void printStatus(
             FlipperConfig config,
             HypixelChatListener chatListener,
-            HypixelPriceService priceService
+            HypixelPriceService priceService,
+            AuctionFlipScanner flipScanner
     ) {
         double profit = chatListener.getSessionProfit();
         int completed = chatListener.getCompletedFlipCount();
@@ -101,8 +121,11 @@ public class FlipCommandHandler {
                 Component.literal("[Flipper Status] ").withStyle(GOLD_BOLD)
                         .append(Component.literal("Profit: ").withStyle(GRAY))
                         .append(Component.literal(HypixelChatListener.formatSignedCoins(profit)).withStyle(profitStyle))
-                        .append(Component.literal(String.format(Locale.US, " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Cache: %d Items",
-                                completed, winRate, active, priceService.getCachedItemCount())).withStyle(GRAY))
+                        .append(Component.literal(String.format(Locale.US,
+                                " | Abgeschlossen: %d (Win-Rate: %.1f%%) | Aktiv: %d | Scanner: %s (%d Funde)",
+                                completed, winRate, active,
+                                flipScanner.isAutoScanEnabled() ? "AN" : "AUS",
+                                flipScanner.getTotalFlipsFound())).withStyle(GRAY))
         );
 
         chatListener.getCurrentFlip().ifPresent(flip -> {
