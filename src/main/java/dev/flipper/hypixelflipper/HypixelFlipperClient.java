@@ -4,12 +4,15 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.flipper.hypixelflipper.chat.FlipCommandHandler;
 import dev.flipper.hypixelflipper.chat.HypixelChatListener;
 import dev.flipper.hypixelflipper.config.FlipperConfig;
+import dev.flipper.hypixelflipper.db.ItemIntelligenceDatabase;
 import dev.flipper.hypixelflipper.gui.FlipperGuiScreen;
+import dev.flipper.hypixelflipper.gui.FlipperGuiScreen.ViewTab;
 import dev.flipper.hypixelflipper.hud.FlipHudRenderer;
 import dev.flipper.hypixelflipper.service.AuctionFlipScanner;
 import dev.flipper.hypixelflipper.service.HypixelPriceService;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -23,7 +26,7 @@ import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class HypixelFlipperClient implements ClientModInitializer {
     public static final String MOD_ID = "hypixelflipper";
@@ -39,11 +42,12 @@ public class HypixelFlipperClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         FlipperConfig config = FlipperConfig.load();
+        ItemIntelligenceDatabase database = new ItemIntelligenceDatabase();
         HypixelPriceService priceService = new HypixelPriceService(config);
-        HypixelChatListener chatListener = new HypixelChatListener(config, priceService);
+        HypixelChatListener chatListener = new HypixelChatListener(config, priceService, database);
         FlipHudRenderer hudRenderer = new FlipHudRenderer(config, chatListener, priceService);
-        AuctionFlipScanner flipScanner = new AuctionFlipScanner(config, priceService);
-        AtomicBoolean pendingOpenGui = new AtomicBoolean(false);
+        AuctionFlipScanner flipScanner = new AuctionFlipScanner(config, priceService, database);
+        AtomicReference<ViewTab> pendingOpenTab = new AtomicReference<>(null);
 
         priceService.forceRefreshAsync();
 
@@ -76,12 +80,13 @@ public class HypixelFlipperClient implements ClientModInitializer {
                 if (client.gui.screen() instanceof FlipperGuiScreen) {
                     client.gui.setScreen(null);
                 } else {
-                    client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener));
+                    client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener, database, ViewTab.LIVE_DEALS));
                 }
             }
 
-            if (pendingOpenGui.compareAndSet(true, false)) {
-                client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener));
+            ViewTab requestedTab = pendingOpenTab.getAndSet(null);
+            if (requestedTab != null) {
+                client.gui.setScreen(new FlipperGuiScreen(flipScanner, chatListener, database, requestedTab));
             }
 
             flipScanner.onClientTick();
@@ -100,7 +105,8 @@ public class HypixelFlipperClient implements ClientModInitializer {
                         chatListener,
                         priceService,
                         flipScanner,
-                        () -> pendingOpenGui.set(true)
+                        database,
+                        pendingOpenTab::set
                 )
         );
 
@@ -111,6 +117,8 @@ public class HypixelFlipperClient implements ClientModInitializer {
         );
         ItemTooltipCallback.EVENT.register(hudRenderer::appendItemTooltip);
 
-        LOGGER.info("HypixelFlipper für Minecraft 26.2 erfolgreich geladen.");
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> database.saveNow());
+
+        LOGGER.info("HypixelFlipper mit KI-Datenbank für Minecraft 26.2 geladen.");
     }
 }
