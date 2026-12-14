@@ -487,12 +487,13 @@ public class HypixelChatListener {
         }
 
         ActiveFlip toActiveFlipModel() {
+            ActiveFlip.Status initialStatus = ActiveFlip.Status.values()[0];
             ActiveFlip af = new ActiveFlip(
                     id,
                     itemName,
                     buyPrice,
                     expectedSellPrice,
-                    sold ? ActiveFlip.Status.SOLD : ActiveFlip.Status.ACTIVE
+                    sold ? ActiveFlip.Status.SOLD : initialStatus
             );
             if (sold) {
                 af.actualSellPrice = actualSellPrice;
