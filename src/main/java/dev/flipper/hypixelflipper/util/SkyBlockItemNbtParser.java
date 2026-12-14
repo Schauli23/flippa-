@@ -82,7 +82,11 @@ public final class SkyBlockItemNbtParser {
                         ctx.rarityUpgrades > 0,
                         Math.min(10, Math.max(0, totalStars)),
                         Math.min(15, Math.max(0, ctx.hotPotatoCount)),
-                        Math.min(6, ctx.highTierNormalEnchants)
+                        Math.min(8, ctx.highTierNormalEnchants),
+                        ctx.artOfWarCount > 0,
+                        ctx.ethermerge > 0,
+                        Math.min(5, ctx.gemstoneCount),
+                        Math.min(20, ctx.attributeLevelSum)
                 );
 
                 return Optional.of(new ParsedSkyBlockItem(
@@ -111,13 +115,19 @@ public final class SkyBlockItemNbtParser {
         boolean recomb = cleanLore.contains("rarity upgraded") || cleanLore.contains("recombobulated");
         int hpb = cleanLore.contains("hot potato") ? 10 : 0;
         int highEnch = (cleanLore.contains(" vi") || cleanLore.contains(" vii")) ? 1 : 0;
+        boolean artOfWar = cleanLore.contains("art of war");
+        boolean etherwarp = cleanLore.contains("ether transmission") || cleanLore.contains("etherwarp");
 
         return new ModifierProfile(
                 detectedReforge != null ? detectedReforge.toLowerCase(Locale.ROOT) : "",
                 recomb,
                 stars,
                 hpb,
-                highEnch
+                highEnch,
+                artOfWar,
+                etherwarp,
+                0,
+                0
         );
     }
 
@@ -200,7 +210,12 @@ public final class SkyBlockItemNbtParser {
             ExtractionContext ctx
     ) throws IOException {
         switch (tagType) {
-            case 1 -> in.readByte();
+            case 1 -> {
+                byte val = in.readByte();
+                if (path.endsWith("ExtraAttributes.ethermerge")) {
+                    ctx.ethermerge = val;
+                }
+            }
             case 2 -> in.readShort();
             case 3 -> {
                 int val = in.readInt();
@@ -212,6 +227,8 @@ public final class SkyBlockItemNbtParser {
                     } else if (val >= 6 || (val == 5 && SPECIAL_LEVEL5_ENCHANTS.contains(lower))) {
                         ctx.highTierNormalEnchants++;
                     }
+                } else if (path.endsWith("ExtraAttributes.attributes." + tagName)) {
+                    ctx.attributeLevelSum += Math.max(0, val);
                 } else if (path.endsWith("ExtraAttributes.rarity_upgrades")) {
                     ctx.rarityUpgrades = val;
                 } else if (path.endsWith("ExtraAttributes.upgrade_level")) {
@@ -220,6 +237,10 @@ public final class SkyBlockItemNbtParser {
                     ctx.dungeonItemLevel = val;
                 } else if (path.endsWith("ExtraAttributes.hot_potato_count")) {
                     ctx.hotPotatoCount = val;
+                } else if (path.endsWith("ExtraAttributes.art_of_war_count")) {
+                    ctx.artOfWarCount = val;
+                } else if (path.endsWith("ExtraAttributes.ethermerge")) {
+                    ctx.ethermerge = val;
                 }
             }
             case 4 -> in.readLong();
@@ -237,6 +258,10 @@ public final class SkyBlockItemNbtParser {
                     ctx.itemUuid = val;
                 } else if (path.endsWith("ExtraAttributes.modifier")) {
                     ctx.reforge = val;
+                } else if (path.contains("ExtraAttributes.gems.") && !tagName.equals("unlocked_slots")) {
+                    if (!val.isEmpty() && !"NONE".equalsIgnoreCase(val)) {
+                        ctx.gemstoneCount++;
+                    }
                 } else if (path.endsWith("tag.display.Name") && ctx.displayName.isEmpty()) {
                     ctx.displayName = val;
                 }
@@ -327,6 +352,10 @@ public final class SkyBlockItemNbtParser {
         int dungeonItemLevel = 0;
         int hotPotatoCount = 0;
         int highTierNormalEnchants = 0;
+        int artOfWarCount = 0;
+        int ethermerge = 0;
+        int gemstoneCount = 0;
+        int attributeLevelSum = 0;
         String ultimateEnchantKey = "";
         int ultimateEnchantLevel = 0;
         String displayName = "";
@@ -337,10 +366,14 @@ public final class SkyBlockItemNbtParser {
             boolean recombobulated,
             int stars,
             int hotPotatoCount,
-            int highTierNormalEnchants
+            int highTierNormalEnchants,
+            boolean artOfWar,
+            boolean etherwarp,
+            int gemstoneCount,
+            int attributeLevelSum
     ) {
         public static ModifierProfile empty() {
-            return new ModifierProfile("", false, 0, 0, 0);
+            return new ModifierProfile("", false, 0, 0, 0, false, false, 0, 0);
         }
 
         public double computeSoftCoinValue(double referenceBasePrice) {
@@ -351,12 +384,12 @@ public final class SkyBlockItemNbtParser {
             double rawSoftValue = 0.0;
 
             if (recombobulated) {
-                rawSoftValue += 1_800_000.0 * tierScale;
+                rawSoftValue += 1_850_000.0 * tierScale;
             }
             if (stars > 0) {
                 int normalStars = Math.min(5, stars);
                 int masterStars = Math.max(0, stars - 5);
-                rawSoftValue += (normalStars * 220_000.0 * tierScale) + (masterStars * 1_400_000.0);
+                rawSoftValue += (normalStars * 220_000.0 * tierScale) + (masterStars * 1_450_000.0);
             }
             if (hotPotatoCount > 0) {
                 int normalHpb = Math.min(10, hotPotatoCount);
@@ -371,10 +404,22 @@ public final class SkyBlockItemNbtParser {
                 }
             }
             if (highTierNormalEnchants > 0) {
-                rawSoftValue += Math.min(4, highTierNormalEnchants) * 250_000.0 * tierScale;
+                rawSoftValue += Math.min(5, highTierNormalEnchants) * 260_000.0 * tierScale;
+            }
+            if (artOfWar) {
+                rawSoftValue += 900_000.0 * tierScale;
+            }
+            if (etherwarp) {
+                rawSoftValue += 2_200_000.0 * tierScale;
+            }
+            if (gemstoneCount > 0) {
+                rawSoftValue += Math.min(4, gemstoneCount) * 350_000.0 * tierScale;
+            }
+            if (attributeLevelSum > 0) {
+                rawSoftValue += Math.min(14, attributeLevelSum) * 250_000.0 * tierScale;
             }
 
-            double maxAllowedPremium = referenceBasePrice * 0.28;
+            double maxAllowedPremium = referenceBasePrice * 0.30;
             return Math.min(rawSoftValue, maxAllowedPremium);
         }
 
@@ -387,6 +432,10 @@ public final class SkyBlockItemNbtParser {
             }
             if (hotPotatoCount > 0) parts.add(hotPotatoCount + " HPB");
             if (highTierNormalEnchants > 0) parts.add(highTierNormalEnchants + "x T6+");
+            if (artOfWar) parts.add("AoW");
+            if (etherwarp) parts.add("Etherwarp");
+            if (gemstoneCount > 0) parts.add(gemstoneCount + " Gems");
+            if (attributeLevelSum > 0) parts.add("Attr Lv." + attributeLevelSum);
             return parts.isEmpty() ? "Clean (Keine Upgrades)" : String.join(", ", parts);
         }
     }
