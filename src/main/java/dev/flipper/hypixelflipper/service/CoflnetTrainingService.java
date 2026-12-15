@@ -86,7 +86,6 @@ public class CoflnetTrainingService {
                 .build();
 
         loadTrainingState();
-        // Startet automatisch im Hintergrund, ohne künstliches 120-Item-Limit
         startTrainingAsync();
     }
 
@@ -102,7 +101,14 @@ public class CoflnetTrainingService {
         workerExecutor.submit(this::runContinuousTrainingLoop);
     }
 
-    // Überladungen, falls GUI oder Commands ein Limit (z. B. 120) übergeben – wird ignoriert, damit alle Items gelernt werden
+    public void trainFromCoflnetAsync(boolean fullCatalog) {
+        startTrainingAsync();
+    }
+
+    public void trainFromCoflnetAsync() {
+        startTrainingAsync();
+    }
+
     public void startTrainingAsync(int ignoredMaxItems) {
         startTrainingAsync();
     }
@@ -138,7 +144,6 @@ public class CoflnetTrainingService {
 
         try {
             while (!stopRequested.get() && !Thread.currentThread().isInterrupted()) {
-                // 1. Gesamten SkyBlock-Item-Katalog laden / alle 45 Minuten aktualisieren
                 if (fullItemCatalog.isEmpty() || (System.currentTimeMillis() - lastCatalogRefreshMs) > 45L * 60_000L) {
                     statusMessage = "Lade gesamten SkyBlock-Item-Katalog...";
                     refreshFullItemCatalog();
@@ -150,7 +155,6 @@ public class CoflnetTrainingService {
                     continue;
                 }
 
-                // 2. Alle Items nach Trainingsalter sortieren (untrainierte zuerst, danach älteste) + Handelsvolumen
                 List<CatalogItem> orderedQueue = buildOrderedTrainingQueue();
                 if (orderedQueue.isEmpty()) {
                     sleepQuietly(5_000L);
@@ -165,7 +169,6 @@ public class CoflnetTrainingService {
                         break;
                     }
 
-                    // Falls der Katalog älter als 45 Min ist, zwischendurch neue Items/Volumina nachladen
                     if ((System.currentTimeMillis() - lastCatalogRefreshMs) > 45L * 60_000L) {
                         refreshFullItemCatalog();
                     }
@@ -189,7 +192,6 @@ public class CoflnetTrainingService {
                         sleepQuietly(rateLimitBackoffMs);
                         rateLimitBackoffMs = Math.min(120_000L, rateLimitBackoffMs * 2L);
 
-                        // Dasselbe Item nach dem Backoff erneut versuchen, nicht überspringen!
                         outcome = trainSingleItemFromCoflnet(item);
                     }
 
@@ -198,16 +200,13 @@ public class CoflnetTrainingService {
                         itemLastTrainedMs.put(item.skyblockId, System.currentTimeMillis());
                         sessionTrainedCount.incrementAndGet();
                         itemsSinceLastSave++;
-                        // Moderater Takt (~45 Items/Min = ~2.700 Items/Std), um Rate-Limits zu vermeiden
                         sleepQuietly(1_250L);
                     } else if (outcome == FetchOutcome.NO_DATA) {
-                        // Item existiert nicht im AH (z. B. reines Bazaar-Item) -> als geprüft markieren, nicht abbrechen!
                         itemLastTrainedMs.put(item.skyblockId, System.currentTimeMillis());
                         sessionTrainedCount.incrementAndGet();
                         itemsSinceLastSave++;
                         sleepQuietly(450L);
                     } else {
-                        // Temporärer Netzwerkfehler -> kurz warten und mit dem nächsten Item weitermachen
                         sleepQuietly(2_500L);
                     }
 
@@ -251,7 +250,6 @@ public class CoflnetTrainingService {
         Map<String, String> idToName = new HashMap<>();
         Map<String, Double> idToVolume = new HashMap<>();
 
-        // 1. Offizielle Hypixel SkyBlock Items API (~4.000+ Items)
         JsonObject hypixelRoot = hypixelItemsFut.join();
         if (hypixelRoot != null && hypixelRoot.has("items") && hypixelRoot.get("items").isJsonArray()) {
             JsonArray arr = hypixelRoot.getAsJsonArray("items");
@@ -271,7 +269,6 @@ public class CoflnetTrainingService {
             }
         }
 
-        // 2. Moulberry LowestBIN (enthält auch Pets, Enchanted Books, Runen etc.)
         JsonObject lbinRoot = moulberryLbinFut.join();
         if (lbinRoot != null) {
             for (Map.Entry<String, JsonElement> kv : lbinRoot.entrySet()) {
@@ -282,7 +279,6 @@ public class CoflnetTrainingService {
             }
         }
 
-        // 3. Moulberry 3-Day Averages (liefert echtes Handelsvolumen)
         JsonObject avg3dRoot = moulberry3dFut.join();
         if (avg3dRoot != null) {
             for (Map.Entry<String, JsonElement> kv : avg3dRoot.entrySet()) {
@@ -299,7 +295,6 @@ public class CoflnetTrainingService {
             }
         }
 
-        // 4. SkyAH Katalog
         JsonObject skyAhRoot = skyAhFut.join();
         if (skyAhRoot != null) {
             JsonObject itemsNode = skyAhRoot.has("items") && skyAhRoot.get("items").isJsonObject()
@@ -367,7 +362,6 @@ public class CoflnetTrainingService {
             return FetchOutcome.NETWORK_ERROR;
         }
 
-        // 1. In HypixelPriceService einspeisen
         HypixelPriceService priceSvc = this.linkedPriceService;
         if (priceSvc != null) {
             priceSvc.ingestCoflnetData(
@@ -379,7 +373,6 @@ public class CoflnetTrainingService {
             );
         }
 
-        // 2. In ItemIntelligenceDatabase einspeisen
         ingestIntoDatabase(item, referencePrice, lowestBin, effectiveDailySales, (int) Math.max(1, Math.round(totalSales)));
 
         totalHistoricalObservations.addAndGet(Math.max(1L, Math.round(totalSales > 0 ? totalSales : 1)));
@@ -399,7 +392,6 @@ public class CoflnetTrainingService {
         String comparableKey = item.skyblockId + "|NONE";
 
         try {
-            // Versuche zuerst vorhandene Methoden auf ItemIntelligenceDatabase aufzurufen
             for (Method m : database.getClass().getMethods()) {
                 String name = m.getName();
                 Class<?>[] p = m.getParameterTypes();
@@ -420,7 +412,6 @@ public class CoflnetTrainingService {
                 }
             }
 
-            // Zusätzlich direkt auf dem ItemRecord aktualisieren, falls vorhanden
             Optional<ItemRecord> recOpt = database.getRecord(comparableKey);
             if (recOpt.isPresent()) {
                 ItemRecord rec = recOpt.get();
@@ -565,7 +556,10 @@ public class CoflnetTrainingService {
         }
     }
 
-    // Getter für GUI & Chat-Commands
+    public boolean isTrainingInProgress() {
+        return trainingRunning.get();
+    }
+
     public boolean isTraining() {
         return trainingRunning.get();
     }
